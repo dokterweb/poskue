@@ -15,6 +15,8 @@ import '../sales_history/sales_detail_screen.dart';
 import 'models/cart_item.dart';
 import 'sales_repository.dart';
 import '../profile/profile_screen.dart';
+import '../customers/customers_screen.dart';
+import '../reports/financial_report_screen.dart';
 
 class SalesScreen extends StatefulWidget {
   const SalesScreen({super.key});
@@ -320,6 +322,22 @@ class _SalesScreenState extends State<SalesScreen> {
                 child: ListTile(
                   leading: Icon(Icons.receipt_long_outlined),
                   title: Text('Riwayat Transaksi'),
+                  contentPadding: EdgeInsets.zero,
+                ),
+              ),
+              const PopupMenuItem(
+                value: 'customers',
+                child: ListTile(
+                  leading: Icon(Icons.people_outline),
+                  title: Text('Data Customer'),
+                  contentPadding: EdgeInsets.zero,
+                ),
+              ),
+              PopupMenuItem(
+                value: 'financial_report',
+                child: ListTile(
+                  leading: Icon(Icons.assessment_outlined),
+                  title: Text('Laporan Keuangan'),
                   contentPadding: EdgeInsets.zero,
                 ),
               ),
@@ -703,6 +721,12 @@ class _SalesScreenState extends State<SalesScreen> {
         break;
       case 'history':
         screen = const SalesHistoryScreen();
+        break;
+      case 'customers':
+        screen = const CustomersScreen();
+        break;
+      case 'financial_report':
+        screen = const FinancialReportScreen();
         break;
       case 'profile':
         screen = const ProfileScreen();

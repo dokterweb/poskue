@@ -89,6 +89,341 @@ class SalesRepository {
     });
   }
 
+
+  Future<void> updatePreOrder({
+    required int saleId,
+    required List<CartItem> items,
+  }) async {
+    if (items.isEmpty) {
+      throw Exception('Pesanan tidak boleh kosong.');
+    }
+
+    // Pastikan tidak ada produk yang tercatat dua kali.
+    final productIds = items.map((item) => item.productId).toList();
+
+    if (productIds.toSet().length != productIds.length) {
+      throw Exception('Terdapat produk yang duplikat dalam pesanan.');
+    }
+
+    final db = await _appDatabase.database;
+
+    await db.transaction((txn) async {
+      final now = DateTime.now();
+      final nowIso = now.toIso8601String();
+
+      // 1. Ambil transaksi.
+      final sales = await txn.query(
+        'penjualan',
+        where: 'id = ?',
+        whereArgs: [saleId],
+        limit: 1,
+      );
+
+      if (sales.isEmpty) {
+        throw Exception('Transaksi tidak ditemukan.');
+      }
+
+      final sale = sales.first;
+
+      if (sale['jenis'] != 'pre_order') {
+        throw Exception('Hanya transaksi Pre Order yang dapat diedit.');
+      }
+
+      // 2. Ambil detail pesanan lama.
+      final oldDetails = await txn.query(
+        'penjualan_detail',
+        where: 'penjualan_id = ?',
+        whereArgs: [saleId],
+      );
+
+      // Hitung jumlah reservasi lama per produk.
+      final Map<int, int> oldQuantities = {};
+
+      for (final detail in oldDetails) {
+        final productId = (detail['product_id'] as num).toInt();
+        final qty = (detail['qty'] as num).toInt();
+
+        oldQuantities[productId] =
+            (oldQuantities[productId] ?? 0) + qty;
+      }
+
+      // 3. Hitung total baru dan validasi produk.
+      int totalPrice = 0;
+      int totalHpp = 0;
+
+      final Map<int, Map<String, dynamic>> productData = {};
+
+      for (final item in items) {
+        if (item.qty <= 0) {
+          throw Exception('Jumlah ${item.namaProduk} tidak valid.');
+        }
+
+        final products = await txn.query(
+          'produks',
+          columns: [
+            'id',
+            'nama_produk',
+            'stock',
+            'hpp',
+            'price',
+            'is_active',
+          ],
+          where: 'id = ?',
+          whereArgs: [item.productId],
+          limit: 1,
+        );
+
+        if (products.isEmpty) {
+          throw Exception('Produk ${item.namaProduk} tidak ditemukan.');
+        }
+
+        final product = products.first;
+        final oldQty = oldQuantities[item.productId] ?? 0;
+        final stock = (product['stock'] as num).toInt();
+        final newQty = item.qty;
+
+        // Produk baru harus aktif.
+        if (oldQty == 0 && product['is_active'] != 1) {
+          throw Exception('Produk ${item.namaProduk} tidak aktif.');
+        }
+
+        // Produk lama yang jumlahnya bertambah harus aktif.
+        if (newQty > oldQty && product['is_active'] != 1) {
+          throw Exception('Produk ${item.namaProduk} tidak aktif.');
+        }
+
+        // Stok tersedia + stok yang sebelumnya direservasi.
+        final availableStock = stock + oldQty;
+
+        if (newQty > availableStock) {
+          throw Exception(
+            'Stok ${item.namaProduk} tidak mencukupi. '
+            'Stok tersedia untuk pesanan ini: $availableStock pcs.',
+          );
+        }
+
+        // Produk lama menggunakan snapshot harga dan HPP.
+        // Produk baru menggunakan harga dan HPP terbaru.
+        final isExistingProduct = oldQty > 0;
+
+        final effectivePrice = isExistingProduct
+            ? item.price
+            : (product['price'] as num).toInt();
+
+        final effectiveHpp = isExistingProduct
+            ? item.hpp
+            : (product['hpp'] as num).toInt();
+
+        if (effectivePrice < 0 || effectiveHpp < 0) {
+          throw Exception('Harga atau HPP ${item.namaProduk} tidak valid.');
+        }
+
+        final total = effectivePrice * newQty;
+        final totalItemHpp = effectiveHpp * newQty;
+
+        totalPrice += total;
+        totalHpp += totalItemHpp;
+
+        productData[item.productId] = {
+          'price': effectivePrice,
+          'hpp': effectiveHpp,
+          'discount': 0,
+          'total': total,
+          'total_hpp': totalItemHpp,
+        };
+      }
+
+      // 4. Tidak ada diskon pada proses edit Pre Order.
+      final finalPrice = totalPrice;
+
+      // 5. Ambil total seluruh pembayaran yang sudah masuk.
+      final paymentResult = await txn.rawQuery(
+        '''
+        SELECT COALESCE(SUM(jumlah_bayar), 0) AS total_bayar
+        FROM penjualan_pembayaran
+        WHERE penjualan_id = ?
+        ''',
+        [saleId],
+      );
+
+      final totalBayar =
+          (paymentResult.first['total_bayar'] as num).toInt();
+
+      // Tidak boleh mengubah tagihan menjadi lebih kecil
+      // daripada pembayaran yang sudah diterima.
+      if (finalPrice < totalBayar) {
+        throw Exception(
+          'Edit pesanan ditolak. '
+          'Total tagihan baru ${finalPrice} lebih kecil '
+          'daripada pembayaran yang sudah diterima ${totalBayar}.',
+        );
+      }
+
+      // 6. Sesuaikan stok berdasarkan selisih reservasi.
+      for (final item in items) {
+        final productId = item.productId;
+        final oldQty = oldQuantities[productId] ?? 0;
+        final newQty = item.qty;
+
+        final difference = newQty - oldQty;
+
+        if (difference == 0) continue;
+
+        final product = productData[productId]!;
+        final productName = item.namaProduk;
+
+        if (difference > 0) {
+          // Pesanan bertambah: ambil stok tambahan.
+          final updated = await txn.rawUpdate(
+            '''
+            UPDATE produks
+            SET stock = stock - ?, updated_at = ?
+            WHERE id = ?
+              AND stock >= ?
+              AND is_active = 1
+            ''',
+            [
+              difference,
+              nowIso,
+              productId,
+              difference,
+            ],
+          );
+
+          if (updated != 1) {
+            throw Exception(
+              'Gagal melakukan reservasi stok $productName.',
+            );
+          }
+
+          await txn.insert('stock_movements', {
+            'product_id': productId,
+            'jenis': 'keluar',
+            'qty': difference,
+            'reference_type': 'penjualan',
+            'reference_id': saleId,
+            'catatan': 'Penambahan reservasi Pre Order '
+                '${sale['invoice']}',
+            'tanggal': nowIso,
+            'created_at': nowIso,
+          });
+        } else {
+          // Pesanan berkurang: kembalikan stok.
+          final releasedQty = -difference;
+
+          await txn.rawUpdate(
+            '''
+            UPDATE produks
+            SET stock = stock + ?, updated_at = ?
+            WHERE id = ?
+            ''',
+            [
+              releasedQty,
+              nowIso,
+              productId,
+            ],
+          );
+
+          await txn.insert('stock_movements', {
+            'product_id': productId,
+            'jenis': 'masuk',
+            'qty': releasedQty,
+            'reference_type': 'penjualan',
+            'reference_id': saleId,
+            'catatan': 'Pengembalian reservasi Pre Order '
+                '${sale['invoice']}',
+            'tanggal': nowIso,
+            'created_at': nowIso,
+          });
+        }
+      }
+
+      // 7. Produk yang dihapus seluruhnya dari pesanan.
+      final newProductIds = items.map((item) => item.productId).toSet();
+
+      for (final entry in oldQuantities.entries) {
+        final productId = entry.key;
+
+        if (newProductIds.contains(productId)) continue;
+
+        final releasedQty = entry.value;
+
+        await txn.rawUpdate(
+          '''
+          UPDATE produks
+          SET stock = stock + ?, updated_at = ?
+          WHERE id = ?
+          ''',
+          [
+            releasedQty,
+            nowIso,
+            productId,
+          ],
+        );
+
+        await txn.insert('stock_movements', {
+          'product_id': productId,
+          'jenis': 'masuk',
+          'qty': releasedQty,
+          'reference_type': 'penjualan',
+          'reference_id': saleId,
+          'catatan': 'Produk dihapus dari Pre Order ${sale['invoice']}',
+          'tanggal': nowIso,
+          'created_at': nowIso,
+        });
+      }
+
+      // 8. Perbarui detail produk.
+      // Riwayat pembayaran tidak disentuh.
+      await txn.delete(
+        'penjualan_detail',
+        where: 'penjualan_id = ?',
+        whereArgs: [saleId],
+      );
+
+      for (final item in items) {
+        final data = productData[item.productId]!;
+
+        await txn.insert('penjualan_detail', {
+          'penjualan_id': saleId,
+          'product_id': item.productId,
+          'price': data['price'],
+          'qty': item.qty,
+          'discount': 0,
+          'total': data['total'],
+          'total_hpp': data['total_hpp'],
+          'created_at': nowIso,
+          'updated_at': nowIso,
+        });
+      }
+
+      // 9. Hitung ulang status pembayaran.
+      String paymentStatus = 'belum_bayar';
+
+      if (totalBayar >= finalPrice && finalPrice > 0) {
+        paymentStatus = 'lunas';
+      } else if (totalBayar > 0) {
+        paymentStatus = 'dp';
+      }
+
+      // 10. Update transaksi.
+      await txn.update(
+        'penjualan',
+        {
+          'total_hpp': totalHpp,
+          'total_price': totalPrice,
+          'discount': 0,
+          'final_price': finalPrice,
+          'payment_status': paymentStatus,
+          'updated_at': nowIso,
+        },
+        where: 'id = ?',
+        whereArgs: [saleId],
+      );
+    });
+  }
+
+
   Future<int> createSale({
     required List<CartItem> items,
     required String jenis,
@@ -222,7 +557,7 @@ class SalesRepository {
         'jenis': jenis,
         'total_hpp': totalHpp,
         'total_price': totalPrice,
-        'discount': invoiceDiscount,
+        'discount': 0,
         'final_price': finalPrice,
         'note': note,
         'date': transactionDate.toIso8601String(),

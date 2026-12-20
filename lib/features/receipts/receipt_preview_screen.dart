@@ -1,13 +1,15 @@
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
+import 'package:share_plus/share_plus.dart';
 
 import '../../core/database/app_database.dart';
 import '../../core/utils/currency_helper.dart';
 
 class ReceiptPreviewScreen extends StatefulWidget {
   final Map<String, dynamic> data;
+  final Future<void> Function()? onPrint;
 
-  const ReceiptPreviewScreen({super.key, required this.data});
+  const ReceiptPreviewScreen({super.key, required this.data, this.onPrint});
 
   @override
   State<ReceiptPreviewScreen> createState() => _ReceiptPreviewScreenState();
@@ -16,6 +18,21 @@ class ReceiptPreviewScreen extends StatefulWidget {
 class _ReceiptPreviewScreenState extends State<ReceiptPreviewScreen> {
   String _storeName = 'POS KUE';
   bool _isLoadingProfile = true;
+  bool _isPrinting = false;
+
+  Future<void> _handlePrint() async {
+    if (_isPrinting || widget.onPrint == null) return;
+
+    setState(() => _isPrinting = true);
+
+    try {
+      await widget.onPrint!();
+    } finally {
+      if (mounted) {
+        setState(() => _isPrinting = false);
+      }
+    }
+  }
 
   @override
   void initState() {
@@ -50,6 +67,99 @@ class _ReceiptPreviewScreenState extends State<ReceiptPreviewScreen> {
       if (!mounted) return;
       setState(() => _isLoadingProfile = false);
     }
+  }
+
+  Future<void> _shareWhatsApp() async {
+    final sale = widget.data['sale'] as Map<String, dynamic>;
+    final details = widget.data['details'] as List<Map<String, dynamic>>;
+    final payments = widget.data['payments'] as List<Map<String, dynamic>>;
+
+    final totalBayar = widget.data['total_bayar'] as int;
+    final sisaTagihan = widget.data['sisa_tagihan'] as int;
+
+    final isPreOrder = sale['jenis'] == 'pre_order';
+
+    final buffer = StringBuffer();
+
+    buffer.writeln('🍪 *$_storeName*');
+    buffer.writeln('*STRUK PENJUALAN*');
+    buffer.writeln('--------------------------------');
+    buffer.writeln('Invoice: ${sale['invoice']}');
+    buffer.writeln('Tanggal: ${_formatDate(sale['date'])}');
+    buffer.writeln('Jenis: ${isPreOrder ? 'PRE ORDER' : 'REGULAR'}');
+    buffer.writeln();
+    buffer.writeln('*PELANGGAN*');
+    buffer.writeln(sale['nama_customer'] ?? '-');
+
+    final phone = sale['phone']?.toString() ?? '';
+    if (phone.isNotEmpty) {
+      buffer.writeln('No. HP: $phone');
+    }
+
+    buffer.writeln();
+    buffer.writeln('*DETAIL PRODUK*');
+
+    for (final item in details) {
+      final name = item['nama_produk'].toString();
+      final qty = item['qty'] as int;
+      final price = item['price'] as int;
+      final total = item['total'] as int;
+      final discount = item['discount'] as int;
+
+      buffer.writeln();
+      buffer.writeln('*$name*');
+      buffer.writeln(
+        '$qty x ${CurrencyHelper.format(price)} = '
+        '${CurrencyHelper.format(total)}',
+      );
+
+      if (discount > 0) {
+        buffer.writeln('Diskon: ${CurrencyHelper.format(discount)}');
+      }
+    }
+
+    buffer.writeln();
+    buffer.writeln('--------------------------------');
+    buffer.writeln(
+      '*TOTAL TAGIHAN: ${CurrencyHelper.format(sale['final_price'] as int)}*',
+    );
+
+    if (isPreOrder) {
+      buffer.writeln();
+      buffer.writeln('*RIWAYAT PEMBAYARAN*');
+
+      if (payments.isEmpty) {
+        buffer.writeln('Belum ada pembayaran.');
+      }
+
+      for (final payment in payments) {
+        buffer.writeln(
+          '${_methodLabel(payment['metode_bayar'].toString())}: '
+          '${CurrencyHelper.format(payment['jumlah_bayar'] as int)}',
+        );
+        buffer.writeln(_formatDate(payment['tanggal_bayar']));
+      }
+
+      buffer.writeln();
+      buffer.writeln('TOTAL DIBAYAR: ${CurrencyHelper.format(totalBayar)}');
+      buffer.writeln('SISA TAGIHAN: ${CurrencyHelper.format(sisaTagihan)}');
+    }
+
+    buffer.writeln();
+    buffer.writeln(
+      '*STATUS: ${_statusLabel(sale['payment_status'] as String)}*',
+    );
+
+    final note = sale['note']?.toString() ?? '';
+    if (note.isNotEmpty) {
+      buffer.writeln();
+      buffer.writeln('Catatan: $note');
+    }
+
+    buffer.writeln();
+    buffer.writeln('Terima kasih telah berbelanja 🙏');
+
+    await SharePlus.instance.share(ShareParams(text: buffer.toString()));
   }
 
   String _formatDate(dynamic value) {
@@ -115,227 +225,280 @@ class _ReceiptPreviewScreenState extends State<ReceiptPreviewScreen> {
           ),
         ],
       ),
+
       body: _isLoadingProfile
           ? const Center(child: CircularProgressIndicator())
           : SingleChildScrollView(
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 20),
-              child: Center(
-                child: Container(
-                  width: 320,
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 18,
-                    vertical: 22,
-                  ),
-                  decoration: BoxDecoration(
-                    color: Colors.white,
-                    boxShadow: [
-                      BoxShadow(
-                        color: Colors.black.withValues(alpha: 0.12),
-                        blurRadius: 12,
-                        offset: const Offset(0, 4),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Center(
+                    child: Container(
+                      width: 320,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 18,
+                        vertical: 22,
                       ),
-                    ],
-                  ),
-                  child: DefaultTextStyle(
-                    style: const TextStyle(color: Colors.black, fontSize: 12),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        // HEADER TOKO
-                        Text(
-                          _storeName,
-                          textAlign: TextAlign.center,
-                          style: const TextStyle(
-                            fontSize: 20,
-                            fontWeight: FontWeight.bold,
+                      decoration: BoxDecoration(
+                        color: Colors.white,
+                        boxShadow: [
+                          BoxShadow(
+                            color: Colors.black.withValues(alpha: 0.12),
+                            blurRadius: 12,
+                            offset: const Offset(0, 4),
                           ),
+                        ],
+                      ),
+                      child: DefaultTextStyle(
+                        style: const TextStyle(
+                          color: Colors.black,
+                          fontSize: 12,
                         ),
-
-                        const SizedBox(height: 4),
-
-                        const Text(
-                          'STRUK PENJUALAN',
-                          textAlign: TextAlign.center,
-                          style: TextStyle(fontSize: 11),
-                        ),
-
-                        const SizedBox(height: 16),
-
-                        _separator(),
-
-                        _row('Invoice', sale['invoice'].toString()),
-                        _row('Tanggal', _formatDate(sale['date'])),
-                        _row('Jenis', isPreOrder ? 'PRE ORDER' : 'REGULAR'),
-
-                        _separator(),
-
-                        const Text(
-                          'PELANGGAN',
-                          style: TextStyle(fontWeight: FontWeight.bold),
-                        ),
-
-                        const SizedBox(height: 5),
-
-                        Text(sale['nama_customer']?.toString() ?? '-'),
-
-                        if ((sale['phone']?.toString() ?? '').isNotEmpty)
-                          Text(sale['phone'].toString()),
-
-                        if ((sale['address']?.toString() ?? '').isNotEmpty)
-                          Text(sale['address'].toString()),
-
-                        const SizedBox(height: 12),
-
-                        _separator(),
-
-                        const Text(
-                          'DETAIL PRODUK',
-                          style: TextStyle(fontWeight: FontWeight.bold),
-                        ),
-
-                        const SizedBox(height: 8),
-
-                        ...details.map((item) {
-                          final name = item['nama_produk'].toString();
-
-                          final qty = item['qty'] as int;
-                          final price = item['price'] as int;
-                          final total = item['total'] as int;
-                          final itemDiscount = item['discount'] as int;
-
-                          return Padding(
-                            padding: const EdgeInsets.only(bottom: 10),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  name,
-                                  style: const TextStyle(
-                                    fontWeight: FontWeight.bold,
-                                  ),
-                                ),
-                                const SizedBox(height: 3),
-                                _row(
-                                  '$qty x ${CurrencyHelper.format(price)}',
-                                  CurrencyHelper.format(total),
-                                ),
-                                if (itemDiscount > 0)
-                                  _row(
-                                    'Diskon produk',
-                                    CurrencyHelper.format(itemDiscount),
-                                  ),
-                              ],
-                            ),
-                          );
-                        }),
-
-                        _separator(),
-
-                        _row(
-                          'TOTAL TAGIHAN',
-                          CurrencyHelper.format(finalPrice),
-                          bold: true,
-                        ),
-
-                        // KHUSUS PRE ORDER
-                        if (isPreOrder) ...[
-                          const SizedBox(height: 12),
-
-                          _separator(),
-
-                          const Text(
-                            'RIWAYAT PEMBAYARAN',
-                            style: TextStyle(fontWeight: FontWeight.bold),
-                          ),
-
-                          const SizedBox(height: 8),
-
-                          if (payments.isEmpty)
-                            const Text('Belum ada pembayaran.'),
-
-                          ...payments.map((payment) {
-                            final amount = payment['jumlah_bayar'] as int;
-
-                            final method = _methodLabel(
-                              payment['metode_bayar'] as String,
-                            );
-
-                            final date = _formatDate(payment['tanggal_bayar']);
-
-                            final note =
-                                payment['keterangan']?.toString() ?? '';
-
-                            return Padding(
-                              padding: const EdgeInsets.only(bottom: 8),
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  _row(method, CurrencyHelper.format(amount)),
-                                  Text(
-                                    date,
-                                    style: const TextStyle(fontSize: 10),
-                                  ),
-                                  if (note.isNotEmpty)
-                                    Text(
-                                      note,
-                                      style: const TextStyle(fontSize: 10),
-                                    ),
-                                ],
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            // HEADER TOKO
+                            Text(
+                              _storeName,
+                              textAlign: TextAlign.center,
+                              style: const TextStyle(
+                                fontSize: 20,
+                                fontWeight: FontWeight.bold,
                               ),
-                            );
-                          }),
+                            ),
 
-                          _separator(),
+                            const SizedBox(height: 4),
 
-                          _row(
-                            'TOTAL DIBAYAR',
-                            CurrencyHelper.format(totalBayar),
-                            bold: true,
-                          ),
+                            const Text(
+                              'STRUK PENJUALAN',
+                              textAlign: TextAlign.center,
+                              style: TextStyle(fontSize: 11),
+                            ),
 
-                          _row(
-                            'SISA TAGIHAN',
-                            CurrencyHelper.format(sisaTagihan),
-                            bold: true,
-                          ),
-                        ],
+                            const SizedBox(height: 16),
 
-                        const SizedBox(height: 10),
+                            _separator(),
 
-                        Text(
-                          'STATUS: ${_statusLabel(sale['payment_status'] as String)}',
-                          textAlign: TextAlign.center,
-                          style: const TextStyle(
-                            fontSize: 13,
-                            fontWeight: FontWeight.bold,
-                          ),
+                            _row('Invoice', sale['invoice'].toString()),
+                            _row('Tanggal', _formatDate(sale['date'])),
+                            _row('Jenis', isPreOrder ? 'PRE ORDER' : 'REGULAR'),
+
+                            _separator(),
+
+                            const Text(
+                              'PELANGGAN',
+                              style: TextStyle(fontWeight: FontWeight.bold),
+                            ),
+
+                            const SizedBox(height: 5),
+
+                            Text(sale['nama_customer']?.toString() ?? '-'),
+
+                            if ((sale['phone']?.toString() ?? '').isNotEmpty)
+                              Text(sale['phone'].toString()),
+
+                            if ((sale['address']?.toString() ?? '').isNotEmpty)
+                              Text(sale['address'].toString()),
+
+                            const SizedBox(height: 12),
+
+                            _separator(),
+
+                            const Text(
+                              'DETAIL PRODUK',
+                              style: TextStyle(fontWeight: FontWeight.bold),
+                            ),
+
+                            const SizedBox(height: 8),
+
+                            ...details.map((item) {
+                              final name = item['nama_produk'].toString();
+                              final qty = item['qty'] as int;
+                              final price = item['price'] as int;
+                              final total = item['total'] as int;
+                              final itemDiscount = item['discount'] as int;
+
+                              return Padding(
+                                padding: const EdgeInsets.only(bottom: 10),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      name,
+                                      style: const TextStyle(
+                                        fontWeight: FontWeight.bold,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 3),
+                                    _row(
+                                      '$qty x ${CurrencyHelper.format(price)}',
+                                      CurrencyHelper.format(total),
+                                    ),
+                                    if (itemDiscount > 0)
+                                      _row(
+                                        'Diskon produk',
+                                        CurrencyHelper.format(itemDiscount),
+                                      ),
+                                  ],
+                                ),
+                              );
+                            }),
+
+                            _separator(),
+
+                            _row(
+                              'TOTAL TAGIHAN',
+                              CurrencyHelper.format(finalPrice),
+                              bold: true,
+                            ),
+
+                            // KHUSUS PRE ORDER
+                            if (isPreOrder) ...[
+                              const SizedBox(height: 12),
+                              _separator(),
+
+                              const Text(
+                                'RIWAYAT PEMBAYARAN',
+                                style: TextStyle(fontWeight: FontWeight.bold),
+                              ),
+
+                              const SizedBox(height: 8),
+
+                              if (payments.isEmpty)
+                                const Text('Belum ada pembayaran.'),
+
+                              ...payments.map((payment) {
+                                final amount = payment['jumlah_bayar'] as int;
+                                final method = _methodLabel(
+                                  payment['metode_bayar'] as String,
+                                );
+                                final date = _formatDate(
+                                  payment['tanggal_bayar'],
+                                );
+                                final note =
+                                    payment['keterangan']?.toString() ?? '';
+
+                                return Padding(
+                                  padding: const EdgeInsets.only(bottom: 8),
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      _row(
+                                        method,
+                                        CurrencyHelper.format(amount),
+                                      ),
+                                      Text(
+                                        date,
+                                        style: const TextStyle(fontSize: 10),
+                                      ),
+                                      if (note.isNotEmpty)
+                                        Text(
+                                          note,
+                                          style: const TextStyle(fontSize: 10),
+                                        ),
+                                    ],
+                                  ),
+                                );
+                              }),
+
+                              _separator(),
+
+                              _row(
+                                'TOTAL DIBAYAR',
+                                CurrencyHelper.format(totalBayar),
+                                bold: true,
+                              ),
+
+                              _row(
+                                'SISA TAGIHAN',
+                                CurrencyHelper.format(sisaTagihan),
+                                bold: true,
+                              ),
+                            ],
+
+                            const SizedBox(height: 10),
+
+                            Text(
+                              'STATUS: ${_statusLabel(sale['payment_status'] as String)}',
+                              textAlign: TextAlign.center,
+                              style: const TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+
+                            if ((sale['note']?.toString() ?? '')
+                                .isNotEmpty) ...[
+                              const SizedBox(height: 12),
+                              _separator(),
+                              const Text(
+                                'Catatan:',
+                                style: TextStyle(fontWeight: FontWeight.bold),
+                              ),
+                              Text(sale['note'].toString()),
+                            ],
+
+                            const SizedBox(height: 20),
+                            _separator(),
+
+                            const Text(
+                              'Terima kasih',
+                              textAlign: TextAlign.center,
+                              style: TextStyle(fontWeight: FontWeight.bold),
+                            ),
+
+                            const SizedBox(height: 5),
+                          ],
                         ),
-
-                        if ((sale['note']?.toString() ?? '').isNotEmpty) ...[
-                          const SizedBox(height: 12),
-                          _separator(),
-                          const Text(
-                            'Catatan:',
-                            style: TextStyle(fontWeight: FontWeight.bold),
-                          ),
-                          Text(sale['note'].toString()),
-                        ],
-
-                        const SizedBox(height: 20),
-
-                        _separator(),
-
-                        const Text(
-                          'Terima kasih',
-                          textAlign: TextAlign.center,
-                          style: TextStyle(fontWeight: FontWeight.bold),
-                        ),
-
-                        const SizedBox(height: 5),
-                      ],
+                      ),
                     ),
                   ),
-                ),
+
+                  const SizedBox(height: 20),
+
+                  // TOMBOL PRINT
+                  SizedBox(
+                    width: 320,
+                    height: 50,
+                    child: FilledButton.icon(
+                      onPressed: _isPrinting || widget.onPrint == null
+                          ? null
+                          : _handlePrint,
+                      icon: _isPrinting
+                          ? const SizedBox(
+                              width: 20,
+                              height: 20,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: Colors.white,
+                              ),
+                            )
+                          : const Icon(Icons.print),
+                      label: Text(
+                        _isPrinting ? 'Sedang mencetak...' : 'Print Struk',
+                      ),
+                    ),
+                  ),
+
+                  const SizedBox(height: 10),
+
+                  // TOMBOL WHATSAPP
+                  SizedBox(
+                    width: 320,
+                    height: 50,
+                    child: FilledButton.icon(
+                      onPressed: _shareWhatsApp,
+                      icon: const Icon(Icons.chat),
+                      label: const Text('Kirim ke WhatsApp'),
+                      style: FilledButton.styleFrom(
+                        backgroundColor: const Color(0xFF25D366),
+                        foregroundColor: Colors.white,
+                      ),
+                    ),
+                  ),
+                ],
               ),
             ),
     );

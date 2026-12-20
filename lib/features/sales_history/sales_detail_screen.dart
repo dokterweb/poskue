@@ -12,6 +12,7 @@ import 'package:printing/printing.dart';
 
 import '../receipts/receipt_service.dart';
 import '../receipts/receipt_preview_screen.dart';
+import '../sales/sales_edit_screen.dart';
 
 import 'package:flutter_esc_pos_bluetooth_universal/flutter_esc_pos_bluetooth_universal.dart';
 
@@ -52,7 +53,12 @@ class _SalesDetailScreenState extends State<SalesDetailScreen> {
 
     Navigator.push(
       context,
-      MaterialPageRoute(builder: (_) => ReceiptPreviewScreen(data: _data!)),
+      MaterialPageRoute(
+        builder: (_) => ReceiptPreviewScreen(
+          data: _data!,
+          onPrint: _printReceipt,
+        ),
+      ),
     );
   }
 
@@ -386,6 +392,22 @@ class _SalesDetailScreenState extends State<SalesDetailScreen> {
     return bytes;
   }
 
+  Future<void> _editPreOrder() async {
+    if (_data == null) return;
+
+    final result = await Navigator.push<bool>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => SalesEditScreen(
+          saleId: widget.saleId,
+        ),
+      ),
+    );
+
+    if (result == true && mounted) {
+      await _loadDetail();
+    }
+  }
   Future<void> _shareReceipt() async {
     if (_data == null || _isGeneratingReceipt) return;
 
@@ -646,6 +668,18 @@ class _SalesDetailScreenState extends State<SalesDetailScreen> {
             label: const Text('Preview Struk'),
           ),
         ),
+
+        if (sale['jenis'] == 'pre_order') ...[
+          const SizedBox(height: 8),
+          SizedBox(
+            width: double.infinity,
+            child: OutlinedButton.icon(
+              onPressed: _editPreOrder,
+              icon: const Icon(Icons.edit_outlined),
+              label: const Text('Edit Pesanan Pre Order'),
+            ),
+          ),
+        ],
 
         const SizedBox(height: 12),
 
