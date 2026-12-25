@@ -417,7 +417,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                     setState(() => _keyword = value);
                   },
                   decoration: InputDecoration(
-                    hintText: 'Cari nama produk atau barcode...',
+                    hintText: 'Cari nama produk',
                     prefixIcon: const Icon(Icons.search),
                     suffixIcon: _keyword.isNotEmpty
                         ? IconButton(

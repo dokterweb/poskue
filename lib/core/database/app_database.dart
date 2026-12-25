@@ -8,7 +8,7 @@ class AppDatabase {
 
   static Database? _database;
 
-  static const int databaseVersion = 3;
+  static const int databaseVersion = 4;
   static const String databaseName = 'pos_kue.db';
 
   Future<Database> get database async {
@@ -151,6 +151,7 @@ class AppDatabase {
         metode_bayar TEXT NOT NULL DEFAULT 'tunai',
         tanggal_bayar TEXT NOT NULL,
         keterangan TEXT,
+        bukti_pembayaran TEXT,
         created_at TEXT NOT NULL,
         FOREIGN KEY (penjualan_id)
           REFERENCES penjualan(id)
@@ -254,16 +255,26 @@ class AppDatabase {
 
   Future<void> _onUpgrade(Database db, int oldVersion, int newVersion) async {
     if (oldVersion < 3) {
-      // Menambahkan kolom gambar produk pada database lama.
       await db.execute('''
         ALTER TABLE produks
         ADD COLUMN gambar_produk TEXT
       ''');
     }
+
+    if (oldVersion < 4) {
+      await db.execute('''
+        ALTER TABLE penjualan_pembayaran
+        ADD COLUMN bukti_pembayaran TEXT
+      ''');
+    }
   }
 
   Future<void> close() async {
-    await _database?.close();
+    final db = _database;
     _database = null;
+
+    if (db != null && db.isOpen) {
+      await db.close();
+    }
   }
 }

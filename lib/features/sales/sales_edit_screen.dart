@@ -526,7 +526,7 @@ class _SalesEditScreenState extends State<SalesEditScreen> {
                           _loadProducts();
                         },
                         decoration: InputDecoration(
-                          hintText: 'Cari nama produk atau barcode...',
+                          hintText: 'Cari nama produk',
                           prefixIcon: const Icon(Icons.search),
                           suffixIcon: _keyword.isEmpty
                               ? null

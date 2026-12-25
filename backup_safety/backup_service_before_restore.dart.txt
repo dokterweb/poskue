@@ -1,0 +1,592 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:archive/archive.dart';
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
+
+import '../database/app_database.dart';
+
+import 'package:sqflite/sqflite.dart';
+
+class BackupService {
+  static const String backupFormat = 'pos_kue_universal';
+  static const int backupFormatVersion = 1;
+  static const int databaseVersion = 4;
+
+  /// Membuat file ZIP backup seluruh data POS.
+  ///
+  /// Isi backup:
+  /// - manifest.json
+  /// - database.sqlite
+  /// - media/products/
+  /// - media/payment_proofs/
+  static Future<File> createBackup(Database database) async {
+    File? snapshotFile;
+
+    try {
+      final documentsDir = await getApplicationDocumentsDirectory();
+      final tempDir = await getTemporaryDirectory();
+
+      final timestamp = DateTime.now()
+          .toIso8601String()
+          .replaceAll(':', '-')
+          .replaceAll('.', '-');
+
+      final snapshotPath = p.join(
+        tempDir.path,
+        'pos_kue_snapshot_$timestamp.sqlite',
+      );
+
+      final zipPath = p.join(tempDir.path, 'backup_pos_kue_$timestamp.zip');
+
+      snapshotFile = File(snapshotPath);
+
+      // Hapus snapshot lama jika kebetulan memiliki nama sama.
+      if (await snapshotFile.exists()) {
+        await snapshotFile.delete();
+      }
+
+      // Membuat snapshot SQLite yang konsisten.
+      // VACUUM INTO juga menangani data yang masih berada di WAL.
+      final escapedPath = snapshotPath.replaceAll("'", "''");
+
+      await database.execute("VACUUM INTO '$escapedPath'");
+
+      if (!await snapshotFile.exists()) {
+        throw Exception('Gagal membuat snapshot database.');
+      }
+
+      final archive = Archive();
+
+      // 1. Masukkan database.
+      final databaseBytes = await snapshotFile.readAsBytes();
+
+      archive.addFile(
+        ArchiveFile('database.sqlite', databaseBytes.length, databaseBytes),
+      );
+
+      // 2. Masukkan foto produk.
+      await _addDirectoryToArchive(
+        archive: archive,
+        directory: Directory(p.join(documentsDir.path, 'products')),
+        archivePrefix: 'media/products',
+      );
+
+      // 3. Masukkan bukti pembayaran.
+      await _addDirectoryToArchive(
+        archive: archive,
+        directory: Directory(p.join(documentsDir.path, 'payment_proofs')),
+        archivePrefix: 'media/payment_proofs',
+      );
+
+      // 4. Masukkan manifest.
+      final manifest = {
+        'backup_format': backupFormat,
+        'backup_format_version': backupFormatVersion,
+        'application': 'POS Kue',
+        'application_version': '1.0.0',
+        'database_version': databaseVersion,
+        'modules': ['pos'],
+        'created_at': DateTime.now().toIso8601String(),
+        'includes_media': true,
+      };
+
+      final manifestJson = const JsonEncoder.withIndent('  ').convert(manifest);
+
+      archive.addFile(ArchiveFile.string('manifest.json', manifestJson));
+
+      // 5. Encode menjadi ZIP.
+      final zipBytes = ZipEncoder().encode(archive);
+
+      if (zipBytes.isEmpty) {
+        throw Exception('File ZIP backup gagal dibuat.');
+      }
+
+      final zipFile = File(zipPath);
+
+      await zipFile.writeAsBytes(zipBytes, flush: true);
+
+      return zipFile;
+    } catch (e) {
+      throw Exception('Gagal membuat backup: $e');
+    } finally {
+      // Snapshot sementara tidak perlu disimpan.
+      if (snapshotFile != null && await snapshotFile.exists()) {
+        await snapshotFile.delete();
+      }
+    }
+  }
+
+  /// Memasukkan seluruh file dalam direktori ke dalam ZIP.
+  static Future<void> _addDirectoryToArchive({
+    required Archive archive,
+    required Directory directory,
+    required String archivePrefix,
+  }) async {
+    if (!await directory.exists()) {
+      return;
+    }
+
+    await for (final entity in directory.list(
+      recursive: true,
+      followLinks: false,
+    )) {
+      if (entity is! File) {
+        continue;
+      }
+
+      final relativePath = p.relative(entity.path, from: directory.path);
+
+      final archivePath = p.posix.join(
+        archivePrefix,
+        relativePath.split(p.separator).join('/'),
+      );
+
+      final bytes = await entity.readAsBytes();
+
+      archive.addFile(ArchiveFile(archivePath, bytes.length, bytes));
+    }
+  }
+
+  /// Memeriksa apakah file merupakan backup POS Kue yang valid.
+  static Future<Map<String, dynamic>> validateBackup(File zipFile) async {
+    if (!await zipFile.exists()) {
+      throw Exception('File backup tidak ditemukan.');
+    }
+
+    final bytes = await zipFile.readAsBytes();
+
+    final archive = ZipDecoder().decodeBytes(
+      bytes,
+      verify: true,
+      throwOnError: true,
+    );
+
+    final files = <String, ArchiveFile>{};
+
+    for (final file in archive.files) {
+      if (!file.isFile) continue;
+
+      final normalized = p.posix.normalize(file.name);
+
+      if (normalized.startsWith('/') ||
+          normalized == '..' ||
+          normalized.startsWith('../') ||
+          normalized != file.name) {
+        throw Exception('Struktur ZIP tidak aman.');
+      }
+
+      if (files.containsKey(normalized)) {
+        throw Exception('Terdapat file duplikat dalam ZIP.');
+      }
+
+      files[normalized] = file;
+    }
+
+    final manifestFile = files['manifest.json'];
+    final databaseFile = files['database.sqlite'];
+
+    if (manifestFile == null || databaseFile == null) {
+      throw Exception(
+        'Backup tidak lengkap. Manifest atau database tidak ditemukan.',
+      );
+    }
+
+    final manifestBytes = manifestFile.readBytes();
+
+    if (manifestBytes == null) {
+      throw Exception('Manifest tidak dapat dibaca.');
+    }
+
+    final manifest = jsonDecode(utf8.decode(manifestBytes));
+
+    if (manifest is! Map<String, dynamic>) {
+      throw Exception('Format manifest tidak valid.');
+    }
+
+    if (manifest['backup_format'] != backupFormat) {
+      throw Exception('Format backup tidak dikenal.');
+    }
+
+    if (manifest['backup_format_version'] != backupFormatVersion) {
+      throw Exception('Versi format backup tidak didukung.');
+    }
+
+    if (manifest['database_version'] != databaseVersion) {
+      throw Exception(
+        'Versi database backup tidak kompatibel. '
+        'Diperlukan versi $databaseVersion.',
+      );
+    }
+
+    final modules = manifest['modules'];
+
+    if (modules is! List || !modules.contains('pos')) {
+      throw Exception('Backup tidak berisi modul POS.');
+    }
+
+    if (databaseFile.size <= 0) {
+      throw Exception('Database backup kosong.');
+    }
+
+    return manifest;
+  }
+
+  /// Melakukan restore database dan media dari file ZIP.
+  ///
+  /// Restore hanya menerima database dengan versi yang sama.
+  /// Backup database dan media lama dipertahankan untuk rollback.
+  static Future<void> restoreBackup(File zipFile) async {
+    final documentsDir = await getApplicationDocumentsDirectory();
+    final tempDir = await getTemporaryDirectory();
+
+    final timestamp = DateTime.now().microsecondsSinceEpoch.toString();
+
+    final stagingDir = Directory(
+      p.join(tempDir.path, 'pos_restore_$timestamp'),
+    );
+
+    final safetyDir = Directory(
+      p.join(documentsDir.path, 'restore_safety_$timestamp'),
+    );
+
+    final productsDir = Directory(p.join(documentsDir.path, 'products'));
+
+    final proofsDir = Directory(p.join(documentsDir.path, 'payment_proofs'));
+
+    final stagedProductsDir = Directory(p.join(stagingDir.path, 'products'));
+
+    final stagedProofsDir = Directory(
+      p.join(stagingDir.path, 'payment_proofs'),
+    );
+
+    final db = await AppDatabase.instance.database;
+    final databasePath = db.path;
+
+    final stagedDatabasePath = p.join(stagingDir.path, 'database.sqlite');
+
+    final safetyDatabasePath = p.join(safetyDir.path, 'database.sqlite');
+
+    final rollbackDatabasePath = '$databasePath.rollback';
+
+    final rollbackProductsDir = Directory(p.join(safetyDir.path, 'products'));
+
+    final rollbackProofsDir = Directory(
+      p.join(safetyDir.path, 'payment_proofs'),
+    );
+
+    var oldDatabaseMoved = false;
+    var newDatabaseInstalled = false;
+    var oldProductsMoved = false;
+    var newProductsInstalled = false;
+    var oldProofsMoved = false;
+    var newProofsInstalled = false;
+
+    try {
+      // 1. Validasi sebelum menyentuh database aktif.
+      await validateBackup(zipFile);
+
+      await stagingDir.create(recursive: true);
+      await safetyDir.create(recursive: true);
+
+      // 2. Baca ZIP dan ekstrak ke staging.
+      final archive = ZipDecoder().decodeBytes(
+        await zipFile.readAsBytes(),
+        verify: true,
+        throwOnError: true,
+      );
+
+      final extractedFiles = <String, String>{};
+
+      for (final entry in archive.files) {
+        if (!entry.isFile) continue;
+
+        final normalized = p.posix.normalize(entry.name);
+
+        if (normalized.startsWith('/') ||
+            normalized == '..' ||
+            normalized.startsWith('../') ||
+            normalized != entry.name) {
+          throw Exception('Ditemukan path file tidak aman.');
+        }
+
+        final content = entry.readBytes();
+
+        if (content == null) {
+          throw Exception('Gagal membaca ${entry.name}.');
+        }
+
+        if (entry.name == 'database.sqlite') {
+          await File(stagedDatabasePath).writeAsBytes(content, flush: true);
+        } else if (entry.name.startsWith('media/products/')) {
+          final relative = entry.name.substring('media/products/'.length);
+
+          final output = File(p.join(stagedProductsDir.path, relative));
+
+          await output.parent.create(recursive: true);
+          await output.writeAsBytes(content, flush: true);
+
+          extractedFiles['products/$relative'] = output.path;
+        } else if (entry.name.startsWith('media/payment_proofs/')) {
+          final relative = entry.name.substring('media/payment_proofs/'.length);
+
+          final output = File(p.join(stagedProofsDir.path, relative));
+
+          await output.parent.create(recursive: true);
+          await output.writeAsBytes(content, flush: true);
+
+          extractedFiles['payment_proofs/$relative'] = output.path;
+        }
+      }
+
+      // 3. Validasi database staging dan perbarui path media.
+      final stagedDb = await openDatabase(
+        stagedDatabasePath,
+        version: databaseVersion,
+        readOnly: false,
+        onConfigure: (database) async {
+          await database.execute('PRAGMA foreign_keys = ON');
+        },
+      );
+
+      try {
+        final integrity = await stagedDb.rawQuery('PRAGMA integrity_check');
+
+        if (integrity.isEmpty || integrity.first.values.first != 'ok') {
+          throw Exception('Integritas database backup bermasalah.');
+        }
+
+        await _validateRequiredTables(stagedDb);
+
+        await stagedDb.transaction((txn) async {
+          final products = await txn.query(
+            'produks',
+            columns: ['id', 'gambar_produk'],
+          );
+
+          for (final product in products) {
+            final oldPath = product['gambar_produk'] as String?;
+
+            if (oldPath == null || oldPath.isEmpty) continue;
+
+            final filename = p.basename(oldPath);
+            final newPath = extractedFiles['products/$filename'];
+
+            await txn.update(
+              'produks',
+              {
+                'gambar_produk': newPath == null
+                    ? null
+                    : p.join(productsDir.path, filename),
+              },
+              where: 'id = ?',
+              whereArgs: [product['id']],
+            );
+          }
+
+          final payments = await txn.query(
+            'penjualan_pembayaran',
+            columns: ['id', 'bukti_pembayaran'],
+          );
+
+          for (final payment in payments) {
+            final oldPath = payment['bukti_pembayaran'] as String?;
+
+            if (oldPath == null || oldPath.isEmpty) continue;
+
+            final filename = p.basename(oldPath);
+            final newPath = extractedFiles['payment_proofs/$filename'];
+
+            await txn.update(
+              'penjualan_pembayaran',
+              {
+                'bukti_pembayaran': newPath == null
+                    ? null
+                    : p.join(proofsDir.path, filename),
+              },
+              where: 'id = ?',
+              whereArgs: [payment['id']],
+            );
+          }
+        });
+      } finally {
+        await stagedDb.close();
+      }
+
+      // 4. Siapkan backup pengaman database lama.
+      await db.execute('PRAGMA wal_checkpoint(FULL)');
+
+      final escapedSafetyPath = safetyDatabasePath.replaceAll("'", "''");
+
+      await db.execute("VACUUM INTO '$escapedSafetyPath'");
+
+      // 5. Salin media lama untuk kebutuhan rollback.
+      await _copyDirectory(productsDir, rollbackProductsDir);
+
+      await _copyDirectory(proofsDir, rollbackProofsDir);
+
+      // 6. Tutup database aktif.
+      await AppDatabase.instance.close();
+
+      // 7. Pindahkan database lama ke lokasi rollback.
+      final currentDatabase = File(databasePath);
+
+      if (await currentDatabase.exists()) {
+        final rollbackFile = File(rollbackDatabasePath);
+
+        if (await rollbackFile.exists()) {
+          await rollbackFile.delete();
+        }
+
+        await currentDatabase.rename(rollbackDatabasePath);
+        oldDatabaseMoved = true;
+      }
+
+      // 8. Pasang database baru.
+      await File(stagedDatabasePath).rename(databasePath);
+      newDatabaseInstalled = true;
+
+      // 9. Ganti direktori media.
+      if (await productsDir.exists()) {
+        await productsDir.rename(p.join(safetyDir.path, 'products_old'));
+        oldProductsMoved = true;
+      }
+
+      if (await stagedProductsDir.exists()) {
+        await stagedProductsDir.rename(productsDir.path);
+        newProductsInstalled = true;
+      }
+
+      if (await proofsDir.exists()) {
+        await proofsDir.rename(p.join(safetyDir.path, 'payment_proofs_old'));
+        oldProofsMoved = true;
+      }
+
+      if (await stagedProofsDir.exists()) {
+        await stagedProofsDir.rename(proofsDir.path);
+        newProofsInstalled = true;
+      }
+
+      // 10. Buka kembali database dan verifikasi.
+      final restoredDb = await AppDatabase.instance.database;
+
+      final restoredIntegrity = await restoredDb.rawQuery(
+        'PRAGMA integrity_check',
+      );
+
+      if (restoredIntegrity.isEmpty ||
+          restoredIntegrity.first.values.first != 'ok') {
+        throw Exception('Database hasil restore tidak valid.');
+      }
+
+      await _validateRequiredTables(restoredDb);
+
+      // Backup pengaman sengaja dipertahankan.
+    } catch (e) {
+      // 11. Rollback jika terjadi kegagalan.
+      await AppDatabase.instance.close();
+
+      final currentDatabase = File(databasePath);
+
+      if (newDatabaseInstalled && await currentDatabase.exists()) {
+        await currentDatabase.delete();
+      }
+
+      if (oldDatabaseMoved) {
+        final rollbackFile = File(rollbackDatabasePath);
+
+        if (await rollbackFile.exists()) {
+          await rollbackFile.rename(databasePath);
+        }
+      }
+
+      if (newProductsInstalled && await productsDir.exists()) {
+        await productsDir.delete(recursive: true);
+      }
+
+      if (oldProductsMoved) {
+        final oldDir = Directory(p.join(safetyDir.path, 'products_old'));
+
+        if (await oldDir.exists()) {
+          await oldDir.rename(productsDir.path);
+        }
+      }
+
+      if (newProofsInstalled && await proofsDir.exists()) {
+        await proofsDir.delete(recursive: true);
+      }
+
+      if (oldProofsMoved) {
+        final oldDir = Directory(p.join(safetyDir.path, 'payment_proofs_old'));
+
+        if (await oldDir.exists()) {
+          await oldDir.rename(proofsDir.path);
+        }
+      }
+
+      // Buka kembali database lama jika memungkinkan.
+      await AppDatabase.instance.database;
+
+      throw Exception(
+        'Restore gagal. Pemulihan data lama telah dijalankan. Detail: $e',
+      );
+    } finally {
+      if (await stagingDir.exists()) {
+        await stagingDir.delete(recursive: true);
+      }
+    }
+  }
+
+  /// Memastikan tabel utama POS tersedia.
+  static Future<void> _validateRequiredTables(Database database) async {
+    const requiredTables = [
+      'categories',
+      'produks',
+      'customers',
+      'profile',
+      'penjualan',
+      'penjualan_detail',
+      'penjualan_pembayaran',
+      'produksi',
+      'stock_movements',
+    ];
+
+    final result = await database.rawQuery(
+      "SELECT name FROM sqlite_master WHERE type = 'table'",
+    );
+
+    final existingTables = result.map((row) => row['name'].toString()).toSet();
+
+    for (final table in requiredTables) {
+      if (!existingTables.contains(table)) {
+        throw Exception('Tabel $table tidak ditemukan.');
+      }
+    }
+  }
+
+  /// Menyalin direktori secara rekursif.
+  static Future<void> _copyDirectory(
+    Directory source,
+    Directory destination,
+  ) async {
+    if (!await source.exists()) return;
+
+    await destination.create(recursive: true);
+
+    await for (final entity in source.list(
+      recursive: true,
+      followLinks: false,
+    )) {
+      if (entity is! File) continue;
+
+      final relative = p.relative(entity.path, from: source.path);
+
+      final target = File(p.join(destination.path, relative));
+
+      await target.parent.create(recursive: true);
+
+      await entity.copy(target.path);
+    }
+  }
+}

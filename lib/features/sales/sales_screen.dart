@@ -17,6 +17,8 @@ import 'sales_repository.dart';
 import '../profile/profile_screen.dart';
 import '../customers/customers_screen.dart';
 import '../reports/financial_report_screen.dart';
+import '../backup/backup_screen.dart';
+import '../reset_data/reset_data_screen.dart';
 
 class SalesScreen extends StatefulWidget {
   const SalesScreen({super.key});
@@ -240,6 +242,7 @@ class _SalesScreenState extends State<SalesScreen> {
       );
 
       if (!mounted) return;
+
       await _loadProducts();
     } catch (e) {
       if (!mounted) return;
@@ -277,14 +280,6 @@ class _SalesScreenState extends State<SalesScreen> {
           PopupMenuButton<String>(
             onSelected: _handleMenu,
             itemBuilder: (context) => const [
-              PopupMenuItem(
-                value: 'add_product',
-                child: ListTile(
-                  leading: Icon(Icons.add_box_outlined),
-                  title: Text('Tambah Produk'),
-                  contentPadding: EdgeInsets.zero,
-                ),
-              ),
               PopupMenuItem(
                 value: 'products',
                 child: ListTile(
@@ -325,7 +320,7 @@ class _SalesScreenState extends State<SalesScreen> {
                   contentPadding: EdgeInsets.zero,
                 ),
               ),
-              const PopupMenuItem(
+              PopupMenuItem(
                 value: 'customers',
                 child: ListTile(
                   leading: Icon(Icons.people_outline),
@@ -349,6 +344,28 @@ class _SalesScreenState extends State<SalesScreen> {
                   contentPadding: EdgeInsets.zero,
                 ),
               ),
+              PopupMenuItem(
+                value: 'backup',
+                child: ListTile(
+                  leading: Icon(Icons.backup_outlined),
+                  title: Text('Backup & Restore'),
+                  contentPadding: EdgeInsets.zero,
+                ),
+              ),
+              /* PopupMenuItem(
+                value: 'reset_data',
+                child: ListTile(
+                  leading: Icon(
+                    Icons.delete_forever_outlined,
+                    color: Colors.red,
+                  ),
+                  title: Text(
+                    'Reset Data',
+                    style: TextStyle(color: Colors.red),
+                  ),
+                  contentPadding: EdgeInsets.zero,
+                ),
+              ), */
             ],
           ),
         ],
@@ -364,7 +381,7 @@ class _SalesScreenState extends State<SalesScreen> {
                 _loadProducts();
               },
               decoration: InputDecoration(
-                hintText: 'Cari nama produk atau barcode...',
+                hintText: 'Cari nama produk',
                 prefixIcon: const Icon(Icons.search),
                 suffixIcon: _searchController.text.isEmpty
                     ? null
@@ -703,45 +720,62 @@ class _SalesScreenState extends State<SalesScreen> {
   }
 
   void _handleMenu(String value) {
-    Widget? screen;
-
     switch (value) {
-      case 'add_product':
       case 'products':
-        screen = const ProductScreen();
+        _openMenuScreen(const ProductScreen());
         break;
+
       case 'categories':
-        screen = const CategoryScreen();
+        _openMenuScreen(const CategoryScreen());
         break;
+
       case 'production':
-        screen = const ProductionScreen();
+        _openMenuScreen(const ProductionScreen());
         break;
+
       case 'inventory':
-        screen = const InventoryScreen();
+        _openMenuScreen(const InventoryScreen());
         break;
+
       case 'history':
-        screen = const SalesHistoryScreen();
+        _openMenuScreen(const SalesHistoryScreen());
         break;
+
       case 'customers':
-        screen = const CustomersScreen();
+        _openMenuScreen(const CustomersScreen());
         break;
+
       case 'financial_report':
-        screen = const FinancialReportScreen();
+        _openMenuScreen(const FinancialReportScreen());
         break;
+
       case 'profile':
-        screen = const ProfileScreen();
+        _openMenuScreen(const ProfileScreen());
         break;
+
+      case 'backup':
+        _openMenuScreen(const BackupScreen());
+        break;
+
+     /*  case 'reset_data':
+        _openMenuScreen(const ResetDataScreen());
+        break; */
     }
+  }
 
-    if (screen == null) return;
+  Future<void> _openMenuScreen(Widget screen) async {
+    // Tunggu sampai proses penutupan PopupMenu selesai.
+    await WidgetsBinding.instance.endOfFrame;
 
-    Navigator.push(context, MaterialPageRoute(builder: (_) => screen!)).then((
-      _,
-    ) {
-      if (mounted) {
-        _loadInitialData();
-      }
-    });
+    if (!mounted) return;
+
+    // Buka halaman setelah popup benar-benar selesai dilepas.
+    await Navigator.of(context).push(MaterialPageRoute(builder: (_) => screen));
+
+    if (!mounted) return;
+
+    // Muat ulang data setelah kembali dari halaman.
+    await _loadInitialData();
   }
 }
 

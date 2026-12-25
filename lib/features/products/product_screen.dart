@@ -88,11 +88,11 @@ class _ProductScreenState extends State<ProductScreen> {
     );
 
     final hppController = TextEditingController(
-      text: product?['hpp']?.toString() ?? '0',
+      text: _formatThousands(product?['hpp']?.toString() ?? '0'),
     );
 
     final priceController = TextEditingController(
-      text: product?['price']?.toString() ?? '0',
+      text: _formatThousands(product?['price']?.toString() ?? '0'),
     );
 
     final stockController = TextEditingController(text: '0');
@@ -285,15 +285,6 @@ class _ProductScreenState extends State<ProductScreen> {
                         ),
                         const SizedBox(height: 12),
 
-                        TextFormField(
-                          controller: barcodeController,
-                          decoration: const InputDecoration(
-                            labelText: 'Barcode (Opsional)',
-                            prefixIcon: Icon(Icons.qr_code_scanner),
-                          ),
-                        ),
-                        const SizedBox(height: 12),
-
                         DropdownButtonFormField<int?>(
                           initialValue: selectedCategory,
                           isExpanded: true,
@@ -327,7 +318,7 @@ class _ProductScreenState extends State<ProductScreen> {
                           controller: hppController,
                           keyboardType: TextInputType.number,
                           inputFormatters: [
-                            FilteringTextInputFormatter.digitsOnly,
+                            _ThousandsSeparatorInputFormatter(),
                           ],
                           decoration: const InputDecoration(
                             labelText: 'HPP (Rp)',
@@ -341,7 +332,7 @@ class _ProductScreenState extends State<ProductScreen> {
                           controller: priceController,
                           keyboardType: TextInputType.number,
                           inputFormatters: [
-                            FilteringTextInputFormatter.digitsOnly,
+                            _ThousandsSeparatorInputFormatter(),
                           ],
                           decoration: const InputDecoration(
                             labelText: 'Harga Jual (Rp)',
@@ -356,7 +347,7 @@ class _ProductScreenState extends State<ProductScreen> {
                             controller: stockController,
                             keyboardType: TextInputType.number,
                             inputFormatters: [
-                              FilteringTextInputFormatter.digitsOnly,
+                              _ThousandsSeparatorInputFormatter(),
                             ],
                             decoration: const InputDecoration(
                               labelText: 'Stok Awal (pcs)',
@@ -430,8 +421,8 @@ class _ProductScreenState extends State<ProductScreen> {
           namaProduk: nameController.text,
           barcode: barcodeController.text,
           categoryId: selectedCategory,
-          hpp: int.parse(hppController.text),
-          price: int.parse(priceController.text),
+          hpp: _parseFormattedNumber(hppController.text),
+          price: _parseFormattedNumber(priceController.text),
           gambarProduk: selectedImagePath,
         );
       } else {
@@ -439,9 +430,9 @@ class _ProductScreenState extends State<ProductScreen> {
           namaProduk: nameController.text,
           barcode: barcodeController.text,
           categoryId: selectedCategory,
-          hpp: int.parse(hppController.text),
-          price: int.parse(priceController.text),
-          stock: int.parse(stockController.text),
+          hpp: _parseFormattedNumber(hppController.text),
+          price: _parseFormattedNumber(priceController.text),
+          stock: _parseFormattedNumber(stockController.text),
           gambarProduk: selectedImagePath,
         );
       }
@@ -489,12 +480,33 @@ class _ProductScreenState extends State<ProductScreen> {
     }
   }
 
+  String _formatThousands(String value) {
+    final digits = value.replaceAll(RegExp(r'[^0-9]'), '');
+    if (digits.isEmpty) return '0';
+
+    final number = int.tryParse(digits);
+    if (number == null) return '0';
+
+    return number.toString().replaceAllMapped(
+      RegExp(r'\B(?=(\d{3})+(?!\d))'),
+      (match) => '.',
+    );
+  }
+
+  int _parseFormattedNumber(String value) {
+    return int.parse(value.replaceAll('.', '').replaceAll(',', '').trim());
+  }
+
   String? _validateNumber(String? value) {
     if (value == null || value.trim().isEmpty) {
       return 'Wajib diisi';
     }
 
-    if (int.tryParse(value) == null) {
+    // Hilangkan pemisah ribuan sebelum validasi.
+    // Contoh: "35.000" divalidasi sebagai "35000".
+    final normalizedValue = value.replaceAll('.', '').replaceAll(',', '').trim();
+
+    if (int.tryParse(normalizedValue) == null) {
       return 'Masukkan angka yang valid';
     }
 
@@ -581,7 +593,7 @@ class _ProductScreenState extends State<ProductScreen> {
               controller: _searchController,
               onChanged: (_) => _loadProducts(),
               decoration: InputDecoration(
-                hintText: 'Cari nama produk atau barcode...',
+                hintText: 'Cari nama produk',
                 prefixIcon: const Icon(Icons.search),
                 suffixIcon: IconButton(
                   icon: const Icon(Icons.close),
@@ -748,6 +760,61 @@ class _ProductScreenState extends State<ProductScreen> {
           style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12),
         ),
       ],
+    );
+  }
+}
+
+/// Menampilkan pemisah ribuan saat pengguna mengetik angka.
+/// Nilai tetap dapat dikonversi kembali menjadi integer sebelum disimpan.
+class _ThousandsSeparatorInputFormatter extends TextInputFormatter {
+  @override
+  TextEditingValue formatEditUpdate(
+    TextEditingValue oldValue,
+    TextEditingValue newValue,
+  ) {
+    final digits = newValue.text.replaceAll(RegExp(r'[^0-9]'), '');
+
+    if (digits.isEmpty) {
+      return const TextEditingValue(
+        text: '',
+        selection: TextSelection.collapsed(offset: 0),
+      );
+    }
+
+    final formatted = digits.replaceAllMapped(
+      RegExp(r'\B(?=(\d{3})+(?!\d))'),
+      (match) => '.',
+    );
+
+    // Pertahankan posisi kursor berdasarkan jumlah digit di sebelah kiri kursor.
+    final oldCursor = newValue.selection.baseOffset.clamp(
+      0,
+      newValue.text.length,
+    );
+    final digitsBeforeCursor = newValue.text
+        .substring(0, oldCursor)
+        .replaceAll(RegExp(r'[^0-9]'), '')
+        .length;
+
+    var newCursor = 0;
+    var countedDigits = 0;
+
+    while (newCursor < formatted.length &&
+        countedDigits < digitsBeforeCursor) {
+      if (RegExp(r'[0-9]').hasMatch(formatted[newCursor])) {
+        countedDigits++;
+      }
+      newCursor++;
+    }
+
+    // Jika ada pemisah tepat setelah digit, tempatkan kursor setelah pemisah.
+    if (newCursor < formatted.length && formatted[newCursor] == '.') {
+      newCursor++;
+    }
+
+    return TextEditingValue(
+      text: formatted,
+      selection: TextSelection.collapsed(offset: newCursor),
     );
   }
 }

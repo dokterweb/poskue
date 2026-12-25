@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
@@ -5,6 +7,7 @@ import 'package:intl/intl.dart';
 import '../../core/database/app_database.dart';
 
 import '../../core/utils/currency_helper.dart';
+import '../../core/services/image_service.dart';
 import 'sales_history_repository.dart';
 import '../payments/payment_repository.dart';
 
@@ -43,6 +46,7 @@ class _SalesDetailScreenState extends State<SalesDetailScreen> {
   }
 
   bool _isSavingPayment = false;
+  bool _isManagingPayment = false;
   bool _isGeneratingReceipt = false;
 
   Map<String, dynamic>? _data;
@@ -54,10 +58,8 @@ class _SalesDetailScreenState extends State<SalesDetailScreen> {
     Navigator.push(
       context,
       MaterialPageRoute(
-        builder: (_) => ReceiptPreviewScreen(
-          data: _data!,
-          onPrint: _printReceipt,
-        ),
+        builder: (_) =>
+            ReceiptPreviewScreen(data: _data!, onPrint: _printReceipt),
       ),
     );
   }
@@ -107,13 +109,20 @@ class _SalesDetailScreenState extends State<SalesDetailScreen> {
 
     setState(() => _isSavingPayment = true);
 
+    final proofPath = result['proof_path'] as String?;
+    var paymentSaved = false;
+
     try {
       await _paymentRepository.addPayment(
         saleId: widget.saleId,
         amount: result['amount'] as int,
         method: result['method'] as String,
         note: result['note'] as String?,
+        proofPath: proofPath,
+        paymentDate: result['payment_date'] as DateTime?,
       );
+
+      paymentSaved = true;
 
       if (!mounted) return;
 
@@ -147,10 +156,175 @@ class _SalesDetailScreenState extends State<SalesDetailScreen> {
         ),
       );
     } finally {
+      if (!paymentSaved && proofPath != null) {
+        await ImageService.deleteImage(proofPath);
+      }
+
       if (mounted) {
         setState(() => _isSavingPayment = false);
       }
     }
+  }
+
+  Future<void> _editPayment(Map<String, dynamic> payment) async {
+    if (_isManagingPayment) return;
+
+    final oldProofPath = payment['bukti_pembayaran']?.toString();
+    final result = await showDialog<Map<String, dynamic>>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => _EditPaymentDialog(payment: payment),
+    );
+
+    if (result == null || !mounted) return;
+
+    setState(() => _isManagingPayment = true);
+
+    final newProofPath = result['proof_path'] as String?;
+    var updateSucceeded = false;
+
+    try {
+      await _paymentRepository.updatePayment(
+        paymentId: payment['id'] as int,
+        saleId: widget.saleId,
+        amount: result['amount'] as int,
+        method: result['method'] as String,
+        note: result['note'] as String?,
+        proofPath: newProofPath,
+        paymentDate: result['payment_date'] as DateTime,
+      );
+
+      updateSucceeded = true;
+
+      if (oldProofPath != null &&
+          oldProofPath.isNotEmpty &&
+          oldProofPath != newProofPath) {
+        await ImageService.deleteImage(oldProofPath);
+      }
+
+      if (!mounted) return;
+      await _loadDetail();
+
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Riwayat pembayaran berhasil diperbarui.'),
+          backgroundColor: Colors.green,
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      final message = e.toString().replaceFirst('Exception: ', '');
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(message), backgroundColor: Colors.red),
+      );
+    } finally {
+      if (!updateSucceeded &&
+          newProofPath != null &&
+          newProofPath != oldProofPath) {
+        await ImageService.deleteImage(newProofPath);
+      }
+
+      if (mounted) {
+        setState(() => _isManagingPayment = false);
+      }
+    }
+  }
+
+  Future<void> _deletePayment(Map<String, dynamic> payment) async {
+    if (_isManagingPayment) return;
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        icon: const Icon(Icons.delete_outline, color: Colors.red, size: 40),
+        title: const Text('Hapus Pembayaran?'),
+        content: Text(
+          'Pembayaran sebesar '
+          '${CurrencyHelper.format(payment['jumlah_bayar'] as int)} '
+          'akan dihapus. Tindakan ini tidak dapat dibatalkan.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('Batal'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: Colors.red),
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('Hapus'),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmed != true || !mounted) return;
+
+    setState(() => _isManagingPayment = true);
+
+    final proofPath = payment['bukti_pembayaran']?.toString();
+
+    try {
+      await _paymentRepository.deletePayment(
+        paymentId: payment['id'] as int,
+        saleId: widget.saleId,
+      );
+
+      if (proofPath != null && proofPath.isNotEmpty) {
+        await ImageService.deleteImage(proofPath);
+      }
+
+      if (!mounted) return;
+      await _loadDetail();
+
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Riwayat pembayaran berhasil dihapus.'),
+          backgroundColor: Colors.green,
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      final message = e.toString().replaceFirst('Exception: ', '');
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(message), backgroundColor: Colors.red),
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _isManagingPayment = false);
+      }
+    }
+  }
+
+  Future<void> _showPaymentProof(String imagePath) async {
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) => Dialog(
+        child: Stack(
+          children: [
+            InteractiveViewer(
+              child: Image.file(
+                File(imagePath),
+                fit: BoxFit.contain,
+                errorBuilder: (_, error, stackTrace) => const Padding(
+                  padding: EdgeInsets.all(24),
+                  child: Text('Gambar bukti pembayaran tidak ditemukan.'),
+                ),
+              ),
+            ),
+            Positioned(
+              top: 8,
+              right: 8,
+              child: IconButton.filled(
+                onPressed: () => Navigator.pop(dialogContext),
+                icon: const Icon(Icons.close),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   Future<void> _printReceipt() async {
@@ -397,17 +571,14 @@ class _SalesDetailScreenState extends State<SalesDetailScreen> {
 
     final result = await Navigator.push<bool>(
       context,
-      MaterialPageRoute(
-        builder: (_) => SalesEditScreen(
-          saleId: widget.saleId,
-        ),
-      ),
+      MaterialPageRoute(builder: (_) => SalesEditScreen(saleId: widget.saleId)),
     );
 
     if (result == true && mounted) {
       await _loadDetail();
     }
   }
+
   Future<void> _shareReceipt() async {
     if (_data == null || _isGeneratingReceipt) return;
 
@@ -822,9 +993,14 @@ class _SalesDetailScreenState extends State<SalesDetailScreen> {
                     for (final payment in payments)
                       ListTile(
                         contentPadding: EdgeInsets.zero,
-                        leading: const CircleAvatar(
-                          child: Icon(Icons.payments_outlined),
-                        ),
+                        leading: _paymentLeading(payment),
+                        onTap:
+                            payment['bukti_pembayaran'] == null ||
+                                (payment['bukti_pembayaran'] as String).isEmpty
+                            ? null
+                            : () => _showPaymentProof(
+                                payment['bukti_pembayaran'] as String,
+                              ),
                         title: Text(
                           CurrencyHelper.format(payment['jumlah_bayar'] as int),
                           style: const TextStyle(fontWeight: FontWeight.bold),
@@ -835,6 +1011,39 @@ class _SalesDetailScreenState extends State<SalesDetailScreen> {
                           '${payment['keterangan'] == null ? '' : ' • ${payment['keterangan']}'}',
                         ),
                         isThreeLine: true,
+                        trailing: PopupMenuButton<String>(
+                          enabled: !_isManagingPayment,
+                          tooltip: 'Kelola pembayaran',
+                          onSelected: (value) {
+                            if (value == 'edit') {
+                              _editPayment(payment);
+                            } else if (value == 'delete') {
+                              _deletePayment(payment);
+                            }
+                          },
+                          itemBuilder: (context) => const [
+                            PopupMenuItem(
+                              value: 'edit',
+                              child: Row(
+                                children: [
+                                  Icon(Icons.edit_outlined),
+                                  SizedBox(width: 10),
+                                  Text('Edit'),
+                                ],
+                              ),
+                            ),
+                            PopupMenuItem(
+                              value: 'delete',
+                              child: Row(
+                                children: [
+                                  Icon(Icons.delete_outline, color: Colors.red),
+                                  SizedBox(width: 10),
+                                  Text('Hapus'),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
                   ],
                 ),
@@ -848,6 +1057,29 @@ class _SalesDetailScreenState extends State<SalesDetailScreen> {
           ),
         ],
       ],
+    );
+  }
+
+  Widget _paymentLeading(Map<String, dynamic> payment) {
+    final proofPath = payment['bukti_pembayaran']?.toString();
+
+    if (proofPath == null || proofPath.isEmpty) {
+      return const CircleAvatar(child: Icon(Icons.payments_outlined));
+    }
+
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(8),
+      child: Image.file(
+        File(proofPath),
+        width: 52,
+        height: 52,
+        fit: BoxFit.cover,
+        errorBuilder: (_, error, stackTrace) => const SizedBox(
+          width: 52,
+          height: 52,
+          child: CircleAvatar(child: Icon(Icons.broken_image_outlined)),
+        ),
+      ),
     );
   }
 
@@ -924,11 +1156,82 @@ class _AddPaymentDialogState extends State<_AddPaymentDialog> {
   final _noteController = TextEditingController();
 
   String _method = 'tunai';
+  DateTime _paymentDate = DateTime.now();
+  String? _proofPath;
+  bool _isPickingProof = false;
+  bool _submitted = false;
+
+  Future<void> _pickProof() async {
+    if (_isPickingProof) return;
+
+    setState(() => _isPickingProof = true);
+
+    try {
+      final newPath = await ImageService.pickAndSavePaymentProof();
+
+      if (!mounted || newPath == null) return;
+
+      final oldPath = _proofPath;
+      setState(() => _proofPath = newPath);
+
+      if (oldPath != null) {
+        await ImageService.deleteImage(oldPath);
+      }
+    } catch (e) {
+      if (!mounted) return;
+      _showPopup(
+        'Gagal Memilih Foto',
+        e.toString().replaceFirst('Exception: ', ''),
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _isPickingProof = false);
+      }
+    }
+  }
+
+  Future<void> _removeProof() async {
+    final oldPath = _proofPath;
+    setState(() => _proofPath = null);
+    if (oldPath != null) {
+      await ImageService.deleteImage(oldPath);
+    }
+  }
+
+  Future<void> _selectPaymentDate() async {
+    final selectedDate = await showDatePicker(
+      context: context,
+      initialDate: _paymentDate,
+      firstDate: DateTime(2020),
+      lastDate: DateTime.now(),
+      helpText: 'Pilih Tanggal Pembayaran',
+      cancelText: 'Batal',
+      confirmText: 'Pilih',
+    );
+
+    if (selectedDate != null && mounted) {
+      setState(() {
+        _paymentDate = DateTime(
+          selectedDate.year,
+          selectedDate.month,
+          selectedDate.day,
+          DateTime.now().hour,
+          DateTime.now().minute,
+          DateTime.now().second,
+        );
+      });
+    }
+  }
 
   @override
   void dispose() {
     _amountController.dispose();
     _noteController.dispose();
+
+    if (!_submitted && _proofPath != null) {
+      ImageService.deleteImage(_proofPath);
+    }
+
     super.dispose();
   }
 
@@ -944,12 +1247,16 @@ class _AddPaymentDialogState extends State<_AddPaymentDialog> {
       return;
     }
 
+    _submitted = true;
+
     Navigator.pop(context, {
       'amount': amount,
       'method': _method,
       'note': _noteController.text.trim().isEmpty
           ? null
           : _noteController.text.trim(),
+      'proof_path': _proofPath,
+      'payment_date': _paymentDate,
     });
   }
 
@@ -1004,6 +1311,7 @@ class _AddPaymentDialogState extends State<_AddPaymentDialog> {
               'Metode Pembayaran',
               style: TextStyle(fontWeight: FontWeight.w600),
             ),
+
             const SizedBox(height: 8),
             DropdownButtonFormField<String>(
               initialValue: _method,
@@ -1020,6 +1328,69 @@ class _AddPaymentDialogState extends State<_AddPaymentDialog> {
                 }
               },
             ),
+
+            const SizedBox(height: 16),
+
+            const Text(
+              'Tanggal Pembayaran',
+              style: TextStyle(fontWeight: FontWeight.w600),
+            ),
+
+            const SizedBox(height: 8),
+
+            InkWell(
+              onTap: _selectPaymentDate,
+              borderRadius: BorderRadius.circular(8),
+              child: InputDecorator(
+                decoration: const InputDecoration(
+                  border: OutlineInputBorder(),
+                  prefixIcon: Icon(Icons.calendar_month),
+                  suffixIcon: Icon(Icons.arrow_drop_down),
+                ),
+                child: Text(DateFormat('dd-MM-yyyy').format(_paymentDate)),
+              ),
+            ),
+
+            const SizedBox(height: 16),
+            const Text(
+              'Bukti Pembayaran (Opsional)',
+              style: TextStyle(fontWeight: FontWeight.w600),
+            ),
+            const SizedBox(height: 8),
+            if (_proofPath == null)
+              OutlinedButton.icon(
+                onPressed: _isPickingProof ? null : _pickProof,
+                icon: _isPickingProof
+                    ? const SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.photo_library_outlined),
+                label: Text(
+                  _isPickingProof ? 'Memilih foto...' : 'Pilih Foto Bukti',
+                ),
+              )
+            else
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(8),
+                    child: Image.file(
+                      File(_proofPath!),
+                      width: 140,
+                      height: 110,
+                      fit: BoxFit.cover,
+                    ),
+                  ),
+                  TextButton.icon(
+                    onPressed: _removeProof,
+                    icon: const Icon(Icons.delete_outline),
+                    label: const Text('Hapus Foto'),
+                  ),
+                ],
+              ),
             const SizedBox(height: 16),
             const Text(
               'Keterangan',
@@ -1048,7 +1419,7 @@ class _AddPaymentDialogState extends State<_AddPaymentDialog> {
           child: const Text('Batal'),
         ),
         FilledButton(
-          onPressed: _submit,
+          onPressed: _isPickingProof ? null : _submit,
           child: const Text('Simpan Pembayaran'),
         ),
       ],
@@ -1056,6 +1427,320 @@ class _AddPaymentDialogState extends State<_AddPaymentDialog> {
   }
 }
 
+class _EditPaymentDialog extends StatefulWidget {
+  final Map<String, dynamic> payment;
+
+  const _EditPaymentDialog({required this.payment});
+
+  @override
+  State<_EditPaymentDialog> createState() => _EditPaymentDialogState();
+}
+
+class _EditPaymentDialogState extends State<_EditPaymentDialog> {
+  late final TextEditingController _amountController;
+  late final TextEditingController _noteController;
+
+  late String _method;
+  late DateTime _paymentDate;
+  late String? _proofPath;
+  late final String? _originalProofPath;
+
+  String? _newProofPath;
+  bool _isPickingProof = false;
+  bool _submitted = false;
+
+  @override
+  void initState() {
+    super.initState();
+
+    final payment = widget.payment;
+    final amount = payment['jumlah_bayar'] as int;
+    _amountController = TextEditingController(
+      text: amount.toString().replaceAllMapped(
+        RegExp(r'\B(?=(\d{3})+(?!\d))'),
+        (match) => '.',
+      ),
+    );
+    _noteController = TextEditingController(
+      text: payment['keterangan']?.toString() ?? '',
+    );
+
+    _method = payment['metode_bayar']?.toString() ?? 'tunai';
+    _paymentDate =
+        DateTime.tryParse(payment['tanggal_bayar']?.toString() ?? '') ??
+        DateTime.now();
+
+    _originalProofPath = payment['bukti_pembayaran']?.toString();
+    _proofPath = (_originalProofPath?.isNotEmpty ?? false)
+        ? _originalProofPath
+        : null;
+  }
+
+  Future<void> _pickProof() async {
+    if (_isPickingProof) return;
+
+    setState(() => _isPickingProof = true);
+
+    try {
+      final newPath = await ImageService.pickAndSavePaymentProof();
+
+      if (!mounted || newPath == null) return;
+
+      final previousNewPath = _newProofPath;
+      setState(() {
+        _newProofPath = newPath;
+        _proofPath = newPath;
+      });
+
+      if (previousNewPath != null) {
+        await ImageService.deleteImage(previousNewPath);
+      }
+    } catch (e) {
+      if (!mounted) return;
+      _showPopup(
+        'Gagal Memilih Foto',
+        e.toString().replaceFirst('Exception: ', ''),
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _isPickingProof = false);
+      }
+    }
+  }
+
+  Future<void> _removeProof() async {
+    final currentNewPath = _newProofPath;
+
+    setState(() {
+      _proofPath = null;
+      _newProofPath = null;
+    });
+
+    if (currentNewPath != null) {
+      await ImageService.deleteImage(currentNewPath);
+    }
+  }
+
+  Future<void> _selectPaymentDate() async {
+    final today = DateTime.now();
+    final selectedDate = await showDatePicker(
+      context: context,
+      initialDate: _paymentDate.isAfter(today) ? today : _paymentDate,
+      firstDate: DateTime(2020),
+      lastDate: today,
+      helpText: 'Pilih Tanggal Pembayaran',
+      cancelText: 'Batal',
+      confirmText: 'Pilih',
+    );
+
+    if (selectedDate != null && mounted) {
+      setState(() {
+        _paymentDate = DateTime(
+          selectedDate.year,
+          selectedDate.month,
+          selectedDate.day,
+          _paymentDate.hour,
+          _paymentDate.minute,
+          _paymentDate.second,
+        );
+      });
+    }
+  }
+
+  void _submit() {
+    final rawAmount = _amountController.text.replaceAll('.', '').trim();
+    final amount = int.tryParse(rawAmount);
+
+    if (amount == null || amount < 1000) {
+      _showPopup(
+        'Pembayaran Tidak Valid',
+        'Masukkan jumlah pembayaran minimal Rp1.000.',
+      );
+      return;
+    }
+
+    _submitted = true;
+
+    Navigator.pop(context, {
+      'amount': amount,
+      'method': _method,
+      'note': _noteController.text.trim().isEmpty
+          ? null
+          : _noteController.text.trim(),
+      'proof_path': _proofPath,
+      'payment_date': _paymentDate,
+    });
+  }
+
+  Future<void> _showPopup(String title, String message) async {
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        icon: const Icon(
+          Icons.warning_amber_rounded,
+          color: Colors.orange,
+          size: 42,
+        ),
+        title: Text(title),
+        content: Text(message),
+        actions: [
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('OK'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  @override
+  void dispose() {
+    _amountController.dispose();
+    _noteController.dispose();
+
+    if (!_submitted && _newProofPath != null) {
+      ImageService.deleteImage(_newProofPath);
+    }
+
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Edit Pembayaran'),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'Jumlah Pembayaran (Rp)',
+              style: TextStyle(fontWeight: FontWeight.w600),
+            ),
+            const SizedBox(height: 8),
+            TextField(
+              controller: _amountController,
+              keyboardType: TextInputType.number,
+              inputFormatters: [ThousandsSeparatorInputFormatter()],
+              decoration: const InputDecoration(
+                hintText: 'Contoh: 100.000',
+                prefixText: 'Rp ',
+                border: OutlineInputBorder(),
+              ),
+            ),
+            const SizedBox(height: 16),
+            const Text(
+              'Metode Pembayaran',
+              style: TextStyle(fontWeight: FontWeight.w600),
+            ),
+            const SizedBox(height: 8),
+            DropdownButtonFormField<String>(
+              initialValue: _method,
+              decoration: const InputDecoration(border: OutlineInputBorder()),
+              items: const [
+                DropdownMenuItem(value: 'tunai', child: Text('Tunai')),
+                DropdownMenuItem(value: 'transfer', child: Text('Transfer')),
+                DropdownMenuItem(value: 'qris', child: Text('QRIS')),
+                DropdownMenuItem(value: 'lainnya', child: Text('Lainnya')),
+              ],
+              onChanged: (value) {
+                if (value != null) setState(() => _method = value);
+              },
+            ),
+            const SizedBox(height: 16),
+            const Text(
+              'Tanggal Pembayaran',
+              style: TextStyle(fontWeight: FontWeight.w600),
+            ),
+            const SizedBox(height: 8),
+            InkWell(
+              onTap: _selectPaymentDate,
+              borderRadius: BorderRadius.circular(8),
+              child: InputDecorator(
+                decoration: const InputDecoration(
+                  border: OutlineInputBorder(),
+                  prefixIcon: Icon(Icons.calendar_month),
+                  suffixIcon: Icon(Icons.arrow_drop_down),
+                ),
+                child: Text(DateFormat('dd-MM-yyyy').format(_paymentDate)),
+              ),
+            ),
+            const SizedBox(height: 16),
+            const Text(
+              'Bukti Pembayaran (Opsional)',
+              style: TextStyle(fontWeight: FontWeight.w600),
+            ),
+            const SizedBox(height: 8),
+            if (_proofPath == null)
+              OutlinedButton.icon(
+                onPressed: _isPickingProof ? null : _pickProof,
+                icon: _isPickingProof
+                    ? const SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.photo_library_outlined),
+                label: Text(
+                  _isPickingProof ? 'Memilih foto...' : 'Pilih Foto Bukti',
+                ),
+              )
+            else
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(8),
+                    child: Image.file(
+                      File(_proofPath!),
+                      width: 140,
+                      height: 110,
+                      fit: BoxFit.cover,
+                      errorBuilder: (_, error, stackTrace) => const SizedBox(
+                        width: 140,
+                        height: 110,
+                        child: Center(child: Icon(Icons.broken_image_outlined)),
+                      ),
+                    ),
+                  ),
+                  TextButton.icon(
+                    onPressed: _removeProof,
+                    icon: const Icon(Icons.delete_outline),
+                    label: const Text('Hapus Foto'),
+                  ),
+                ],
+              ),
+            const SizedBox(height: 16),
+            const Text(
+              'Keterangan',
+              style: TextStyle(fontWeight: FontWeight.w600),
+            ),
+            const SizedBox(height: 8),
+            TextField(
+              controller: _noteController,
+              maxLines: 2,
+              decoration: const InputDecoration(
+                hintText: 'Keterangan pembayaran',
+                border: OutlineInputBorder(),
+              ),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Batal'),
+        ),
+        FilledButton(
+          onPressed: _isPickingProof ? null : _submit,
+          child: const Text('Simpan Perubahan'),
+        ),
+      ],
+    );
+  }
+}
 
 /// Memformat angka dengan pemisah ribuan titik saat pengguna mengetik.
 class ThousandsSeparatorInputFormatter extends TextInputFormatter {
@@ -1073,10 +1758,7 @@ class ThousandsSeparatorInputFormatter extends TextInputFormatter {
       );
     }
 
-    final cursor = newValue.selection.baseOffset.clamp(
-      0,
-      newValue.text.length,
-    );
+    final cursor = newValue.selection.baseOffset.clamp(0, newValue.text.length);
     final digitsBeforeCursor = newValue.text
         .substring(0, cursor)
         .replaceAll(RegExp(r'[^0-9]'), '')
@@ -1090,8 +1772,7 @@ class ThousandsSeparatorInputFormatter extends TextInputFormatter {
     var newCursor = 0;
     var countedDigits = 0;
 
-    while (newCursor < formatted.length &&
-        countedDigits < digitsBeforeCursor) {
+    while (newCursor < formatted.length && countedDigits < digitsBeforeCursor) {
       if (formatted[newCursor] != '.') {
         countedDigits++;
       }

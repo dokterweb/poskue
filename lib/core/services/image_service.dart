@@ -55,4 +55,45 @@ class ImageService {
       await file.delete();
     }
   }
+
+  /// Memilih dan menyimpan bukti pembayaran.
+  static Future<String?> pickAndSavePaymentProof() async {
+    final XFile? pickedImage = await _picker.pickImage(
+      source: ImageSource.gallery,
+    );
+
+    if (pickedImage == null) return null;
+
+    final appDirectory = await getApplicationDocumentsDirectory();
+
+    final imageDirectory = Directory(
+      p.join(appDirectory.path, 'payment_proofs'),
+    );
+
+    if (!await imageDirectory.exists()) {
+      await imageDirectory.create(recursive: true);
+    }
+
+    final fileName =
+        'bukti_${DateTime.now().microsecondsSinceEpoch}.jpg';
+
+    final targetPath = p.join(imageDirectory.path, fileName);
+
+    final compressedImage =
+        await FlutterImageCompress.compressAndGetFile(
+      pickedImage.path,
+      targetPath,
+      minWidth: 1200,
+      minHeight: 1200,
+      quality: 80,
+      format: CompressFormat.jpeg,
+      keepExif: false,
+    );
+
+    if (compressedImage == null) {
+      throw Exception('Gagal mengompres bukti pembayaran.');
+    }
+
+    return compressedImage.path;
+  }
 }
