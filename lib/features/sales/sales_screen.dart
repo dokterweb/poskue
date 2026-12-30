@@ -2,6 +2,8 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_contacts/flutter_contacts.dart';
+import 'package:image_picker/image_picker.dart';
+import 'package:path_provider/path_provider.dart';
 
 import '../../core/database/app_database.dart';
 import '../../core/utils/currency_helper.dart';
@@ -111,6 +113,7 @@ class _SalesScreenState extends State<SalesScreen> {
   @override
   void dispose() {
     _searchController.dispose();
+     debugPrint('=== SALES SCREEN DISPOSE DIPANGGIL ===');
     super.dispose();
   }
 
@@ -199,58 +202,116 @@ class _SalesScreenState extends State<SalesScreen> {
     setState(() => _cart.remove(item));
   }
 
-  Future<void> _openCheckout() async {
-    if (_cart.isEmpty || _isSaving) return;
 
-    final result = await showDialog<Map<String, dynamic>>(
-      context: context,
-      barrierDismissible: false,
-      builder: (_) => _CheckoutDialog(totalPrice: _totalPrice),
+Future<void> _openCheckout() async {
+  if (_cart.isEmpty || _isSaving) return;
+
+  // Simpan snapshot keranjang sebelum dialog dibuka.
+  final cartSnapshot = List<CartItem>.from(_cart);
+  final totalPriceSnapshot = _totalPrice;
+
+  debugPrint('=== CHECKOUT DIBUKA ===');
+  debugPrint('Jumlah produk: ${cartSnapshot.length}');
+
+  final result = await showDialog<Map<String, dynamic>>(
+    context: context,
+    barrierDismissible: false,
+    builder: (_) => _CheckoutDialog(
+      totalPrice: totalPriceSnapshot,
+    ),
+  );
+
+  debugPrint('=== DIALOG CHECKOUT SELESAI ===');
+  debugPrint('Result: $result');
+  debugPrint('Mounted: $mounted');
+  debugPrint('Cart snapshot: ${cartSnapshot.length}');
+
+  if (result == null) {
+    debugPrint('Checkout dibatalkan.');
+    return;
+  }
+
+  // Jangan hentikan proses penyimpanan hanya karena widget unmounted.
+  if (mounted) {
+    setState(() => _isSaving = true);
+  }
+
+  try {
+    debugPrint('=== MEMULAI CREATE SALE ===');
+    debugPrint('Customer: ${result['customer_name']}');
+    debugPrint('Phone: ${result['customer_phone']}');
+
+    final saleId = await _repository.createSale(
+      items: cartSnapshot,
+      jenis: result['jenis'] as String,
+      customerName: result['customer_name'] as String?,
+      customerPhone: result['customer_phone'] as String?,
+      customerAddress: result['customer_address'] as String?,
+      invoiceDiscount: result['discount'] as int,
+      initialPayment: result['payment'] as int,
+      paymentMethod: result['method'] as String,
+      note: result['note'] as String?,
+      saleDate: result['sale_date'] as DateTime,
+      initialPaymentProofPath: result['payment_proof'] as String?,
     );
 
-    if (result == null || !mounted) return;
+    debugPrint('=== CREATE SALE BERHASIL ===');
+    debugPrint('Sale ID: $saleId');
 
-    setState(() => _isSaving = true);
-
-    try {
-      final saleId = await _repository.createSale(
-        items: List<CartItem>.from(_cart),
-        jenis: result['jenis'] as String,
-        customerName: result['customer_name'] as String?,
-        customerPhone: result['customer_phone'] as String?,
-        customerAddress: result['customer_address'] as String?,
-        invoiceDiscount: result['discount'] as int,
-        initialPayment: result['payment'] as int,
-        paymentMethod: result['method'] as String,
-        note: result['note'] as String?,
+    // Jika SalesScreen sudah tidak terpasang,
+    // transaksi tetap tersimpan tetapi jangan akses UI.
+    if (!mounted) {
+      debugPrint(
+        'SalesScreen sudah unmounted. '
+        'Transaksi tersimpan, navigasi detail dilewati.',
       );
-
-      if (!mounted) return;
-
-      setState(() {
-        _cart.clear();
-        _isSaving = false;
-      });
-
-      await _loadProducts();
-      if (!mounted) return;
-
-      // Setelah transaksi tersimpan, langsung tampilkan detail penjualan.
-      await Navigator.push(
-        context,
-        MaterialPageRoute(builder: (_) => SalesDetailScreen(saleId: saleId)),
-      );
-
-      if (!mounted) return;
-
-      await _loadProducts();
-    } catch (e) {
-      if (!mounted) return;
-
-      setState(() => _isSaving = false);
-      _showMessage('Gagal menyimpan penjualan: $e', isError: true);
+      return;
     }
+
+    setState(() {
+      _cart.clear();
+      _isSaving = false;
+    });
+
+    debugPrint('Keranjang berhasil dikosongkan.');
+
+    await _loadProducts();
+
+    if (!mounted) return;
+
+    debugPrint('=== MEMBUKA DETAIL PENJUALAN ===');
+
+    await Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => SalesDetailScreen(saleId: saleId),
+      ),
+    );
+
+    if (!mounted) return;
+
+    await _loadProducts();
+
+    debugPrint('=== KEMBALI KE SALES SCREEN ===');
+  } catch (e, stackTrace) {
+    debugPrint('=== CREATE SALE ERROR ===');
+    debugPrint('Error: $e');
+    debugPrint('StackTrace: $stackTrace');
+
+    if (!mounted) {
+      debugPrint('Widget sudah unmounted. UI tidak diperbarui.');
+      return;
+    }
+
+    setState(() => _isSaving = false);
+
+    _showMessage(
+      'Gagal menyimpan penjualan: $e',
+      isError: true,
+    );
   }
+}
+
 
   void _showMessage(String message, {bool isError = false}) {
     ScaffoldMessenger.of(context).showSnackBar(
@@ -796,19 +857,29 @@ class _CheckoutDialogState extends State<_CheckoutDialog> {
   final _paymentController = TextEditingController(text: '0');
   final _noteController = TextEditingController();
 
+  XFile? _paymentProof;
+  final ImagePicker _imagePicker = ImagePicker();
+
   String _jenis = 'regular';
   String _method = 'tunai';
+  DateTime _saleDate = DateUtils.dateOnly(DateTime.now());
 
   bool _isPickingContact = false;
 
   @override
   void initState() {
     super.initState();
+    debugPrint('=== SALES SCREEN INIT STATE ===');
     // Jenis awal Regular, sehingga nominal pembayaran otomatis lunas.
     _paymentController.text = widget.totalPrice.toString();
   }
 
-  int get _discount => int.tryParse(_discountController.text) ?? 0;
+  int get _discount {
+    return int.tryParse(
+          _discountController.text.replaceAll('.', ''),
+        ) ??
+        0;
+  }
 
   int get _finalPrice =>
       (widget.totalPrice - _discount).clamp(0, widget.totalPrice);
@@ -824,6 +895,30 @@ class _CheckoutDialogState extends State<_CheckoutDialog> {
     _paymentController.dispose();
     _noteController.dispose();
     super.dispose();
+  }
+
+  Future<void> _pickSaleDate() async {
+    final selectedDate = await showDatePicker(
+      context: context,
+      initialDate: _saleDate,
+      firstDate: DateTime(2020),
+      lastDate: DateUtils.dateOnly(DateTime.now()),
+      helpText: 'Pilih Tanggal Transaksi',
+      cancelText: 'Batal',
+      confirmText: 'Pilih',
+    );
+
+    if (selectedDate == null || !mounted) return;
+
+    setState(() {
+      _saleDate = DateUtils.dateOnly(selectedDate);
+    });
+  }
+
+  String _formatSaleDate(DateTime date) {
+    final day = date.day.toString().padLeft(2, '0');
+    final month = date.month.toString().padLeft(2, '0');
+    return '$day-$month-${date.year}';
   }
 
   Future<void> _pickContact() async {
@@ -881,11 +976,64 @@ class _CheckoutDialogState extends State<_CheckoutDialog> {
     }
   }
 
-  void _submit() {
+  Future<void> _pickPaymentProof() async {
+    try {
+      final XFile? image = await _imagePicker.pickImage(
+        source: ImageSource.gallery,
+        imageQuality: 80,
+        maxWidth: 1600,
+      );
+
+      if (!mounted || image == null) return;
+
+      setState(() {
+        _paymentProof = image;
+      });
+    } catch (e) {
+      if (!mounted) return;
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Gagal memilih bukti pembayaran: $e'),
+        ),
+      );
+    }
+  }
+
+  // Salin gambar dari cache ImagePicker ke direktori permanen aplikasi.
+  Future<String> _savePaymentProofPermanently(XFile image) async {
+    final appDir = await getApplicationDocumentsDirectory();
+
+    final proofDir = Directory(
+      '${appDir.path}${Platform.pathSeparator}payment_proofs',
+    );
+
+    if (!await proofDir.exists()) {
+      await proofDir.create(recursive: true);
+    }
+
+    final originalName = image.name;
+    final dotIndex = originalName.lastIndexOf('.');
+    final extension = dotIndex >= 0
+        ? originalName.substring(dotIndex)
+        : '.jpg';
+
+    final fileName =
+        'payment_${DateTime.now().microsecondsSinceEpoch}$extension';
+
+    final destination =
+        '${proofDir.path}${Platform.pathSeparator}$fileName';
+
+    final savedFile = await File(image.path).copy(destination);
+    return savedFile.path;
+  }
+
+  Future<void> _submit() async {
     final name = _nameController.text.trim();
     final phone = _phoneController.text.trim();
     final address = _addressController.text.trim();
 
+    // Validasi pelanggan.
     if (name.isEmpty && phone.isNotEmpty) {
       _showError('Nama pelanggan harus diisi.');
       return;
@@ -896,11 +1044,14 @@ class _CheckoutDialogState extends State<_CheckoutDialog> {
       return;
     }
 
-    if (_discount < 0 || _discount > widget.totalPrice) {
+    // Validasi diskon.
+    if (_jenis == 'pre_order' &&
+        (_discount < 0 || _discount > widget.totalPrice)) {
       _showError('Diskon tidak valid.');
       return;
     }
 
+    // Validasi pembayaran.
     if (_payment < 0 || _payment > _finalPrice) {
       _showError('Jumlah pembayaran tidak valid.');
       return;
@@ -919,18 +1070,54 @@ class _CheckoutDialogState extends State<_CheckoutDialog> {
       return;
     }
 
-    Navigator.pop(context, {
+    debugPrint('=== CHECKOUT DEBUG ===');
+    debugPrint('Jenis: $_jenis');
+    debugPrint('Nama: $name');
+    debugPrint('Phone: $phone');
+    debugPrint('Phone length: ${phone.length}');
+    debugPrint('Discount: $_discount');
+    debugPrint('Payment: $_payment');
+    debugPrint('Final price: $_finalPrice');
+    debugPrint('Sale date: $_saleDate');
+
+    // Simpan bukti pembayaran secara permanen sebelum dialog ditutup.
+    String? paymentProofPath;
+
+    if (_paymentProof != null && _payment > 0) {
+      try {
+        paymentProofPath =
+            await _savePaymentProofPermanently(_paymentProof!);
+      } catch (e) {
+        _showError('Gagal menyimpan file bukti pembayaran: $e');
+        return;
+      }
+
+      if (!mounted) return;
+    }
+
+    // Siapkan data checkout.
+    final checkoutResult = <String, dynamic>{
       'jenis': _jenis,
       'customer_name': name.isEmpty ? null : name,
       'customer_phone': phone.isEmpty ? null : phone,
       'customer_address': address.isEmpty ? null : address,
       'discount': _discount,
       'payment': _payment,
+      'sale_date': _saleDate,
       'method': _method,
+      'payment_proof': paymentProofPath,
       'note': _noteController.text.trim().isEmpty
           ? null
           : _noteController.text.trim(),
-    });
+    };
+
+    debugPrint('=== CHECKOUT AKAN DITUTUP ===');
+    debugPrint('Checkout result: $checkoutResult');
+
+    // Kirim hasil checkout ke SalesScreen.
+    Navigator.pop(context, checkoutResult);
+
+    debugPrint('=== NAVIGATOR POP DIPANGGIL ===');
   }
 
   void _showError(String message) {
@@ -957,7 +1144,9 @@ class _CheckoutDialogState extends State<_CheckoutDialog> {
               const SizedBox(height: 8),
               DropdownButtonFormField<String>(
                 initialValue: _jenis,
-                decoration: const InputDecoration(border: OutlineInputBorder()),
+                decoration: const InputDecoration(
+                  border: OutlineInputBorder(),
+                ),
                 items: const [
                   DropdownMenuItem(value: 'regular', child: Text('Regular')),
                   DropdownMenuItem(
@@ -975,6 +1164,26 @@ class _CheckoutDialogState extends State<_CheckoutDialog> {
                     });
                   }
                 },
+              ),
+
+              const SizedBox(height: 16),
+
+              const Text(
+                'Tanggal Transaksi',
+                style: TextStyle(fontWeight: FontWeight.w600),
+              ),
+              const SizedBox(height: 8),
+              InkWell(
+                onTap: _pickSaleDate,
+                borderRadius: BorderRadius.circular(8),
+                child: InputDecorator(
+                  decoration: const InputDecoration(
+                    border: OutlineInputBorder(),
+                    prefixIcon: Icon(Icons.calendar_today_outlined),
+                    suffixIcon: Icon(Icons.arrow_drop_down),
+                  ),
+                  child: Text(_formatSaleDate(_saleDate)),
+                ),
               ),
 
               const SizedBox(height: 20),
@@ -1056,6 +1265,63 @@ class _CheckoutDialogState extends State<_CheckoutDialog> {
 
               const Divider(height: 28),
 
+              // Pembayaran
+              Text(
+                _jenis == 'regular'
+                    ? 'Pembayaran Lunas (Rp)'
+                    : 'Pembayaran DP (Rp)',
+                style: const TextStyle(fontWeight: FontWeight.w600),
+              ),
+              const SizedBox(height: 8),
+              TextField(
+                controller: _paymentController,
+                readOnly: _jenis == 'regular',
+                keyboardType: TextInputType.number,
+                onChanged: (_) => setState(() {}),
+                style: const TextStyle(
+                  color: Colors.black87,
+                  fontSize: 16,
+                ),
+                decoration: InputDecoration(
+                  border: const OutlineInputBorder(),
+                  enabledBorder: const OutlineInputBorder(
+                    borderSide: BorderSide(color: Colors.grey),
+                  ),
+                  focusedBorder: const OutlineInputBorder(
+                    borderSide: BorderSide(
+                      color: Color(0xFF3347A9),
+                      width: 2,
+                    ),
+                  ),
+                  filled: true,
+                  fillColor: _jenis == 'regular'
+                      ? Colors.grey.shade100
+                      : Colors.white,
+                  hintText: _jenis == 'regular'
+                      ? 'Pembayaran otomatis lunas'
+                      : 'Masukkan nominal DP atau 0',
+                  suffixIcon: _jenis == 'regular'
+                      ? const Icon(Icons.lock_outline, size: 18)
+                      : null,
+                ),
+              ),
+
+
+              const SizedBox(height: 6),
+
+              Text(
+                _jenis == 'regular'
+                    ? 'Penjualan Regular wajib dibayar lunas.'
+                    : 'Minimal DP Rp1.000. Isi 0 jika belum membayar.',
+                style: const TextStyle(
+                  fontSize: 12,
+                  color: Colors.grey,
+                ),
+              ),
+
+              const SizedBox(height: 16),
+
+              // Diskon transaksi untuk kedua jenis penjualan.
               const Text(
                 'Diskon Transaksi (Rp)',
                 style: TextStyle(fontWeight: FontWeight.w600),
@@ -1074,41 +1340,13 @@ class _CheckoutDialogState extends State<_CheckoutDialog> {
                 decoration: const InputDecoration(
                   border: OutlineInputBorder(),
                   hintText: '0',
+                  prefixText: 'Rp ',
                 ),
               ),
 
               const SizedBox(height: 16),
 
-              Text(
-                _jenis == 'regular'
-                    ? 'Pembayaran Lunas (Rp)'
-                    : 'Pembayaran DP (Rp)',
-                style: const TextStyle(fontWeight: FontWeight.w600),
-              ),
-              const SizedBox(height: 8),
-              TextField(
-                controller: _paymentController,
-                keyboardType: TextInputType.number,
-                onChanged: (_) => setState(() {}),
-                decoration: InputDecoration(
-                  border: const OutlineInputBorder(),
-                  hintText: _jenis == 'regular'
-                      ? 'Masukkan total tagihan'
-                      : 'Masukkan nominal DP atau 0',
-                ),
-              ),
-
-              const SizedBox(height: 6),
-
-              Text(
-                _jenis == 'regular'
-                    ? 'Penjualan Regular wajib dibayar lunas.'
-                    : 'Minimal DP Rp1.000. Isi 0 jika belum membayar.',
-                style: const TextStyle(fontSize: 12, color: Colors.grey),
-              ),
-
-              const SizedBox(height: 16),
-
+              // Metode pembayaran.
               const Text(
                 'Metode Pembayaran',
                 style: TextStyle(fontWeight: FontWeight.w600),
@@ -1116,7 +1354,9 @@ class _CheckoutDialogState extends State<_CheckoutDialog> {
               const SizedBox(height: 8),
               DropdownButtonFormField<String>(
                 initialValue: _method,
-                decoration: const InputDecoration(border: OutlineInputBorder()),
+                decoration: const InputDecoration(
+                  border: OutlineInputBorder(),
+                ),
                 items: const [
                   DropdownMenuItem(value: 'tunai', child: Text('Tunai')),
                   DropdownMenuItem(value: 'transfer', child: Text('Transfer')),
@@ -1132,6 +1372,64 @@ class _CheckoutDialogState extends State<_CheckoutDialog> {
 
               const SizedBox(height: 16),
 
+              // Bukti pembayaran.
+              const Text(
+                'Bukti Pembayaran (Opsional)',
+                style: TextStyle(fontWeight: FontWeight.w600),
+              ),
+              const SizedBox(height: 8),
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  SizedBox(
+                    width: double.infinity,
+                    child: OutlinedButton.icon(
+                      onPressed: _pickPaymentProof,
+                      icon: const Icon(Icons.upload_file),
+                      label: Text(
+                        _paymentProof == null
+                            ? 'Pilih Bukti Pembayaran'
+                            : 'Ganti Bukti Pembayaran',
+                      ),
+                    ),
+                  ),
+
+                  if (_paymentProof != null) ...[
+                    const SizedBox(height: 10),
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(8),
+                      child: Image.file(
+                        File(_paymentProof!.path),
+                        height: 150,
+                        width: double.infinity,
+                        fit: BoxFit.contain,
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      _paymentProof!.name,
+                      style: const TextStyle(fontSize: 12),
+                    ),
+                    TextButton.icon(
+                      onPressed: () {
+                        setState(() {
+                          _paymentProof = null;
+                        });
+                      },
+                      icon: const Icon(Icons.delete_outline),
+                      label: const Text('Hapus Bukti'),
+                    ),
+                  ],
+
+                  const Text(
+                    'Opsional. Bisa menggunakan foto dari galeri.',
+                    style: TextStyle(fontSize: 12, color: Colors.grey),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 16),
+
+              // Catatan transaksi.
               const Text(
                 'Catatan Transaksi',
                 style: TextStyle(fontWeight: FontWeight.w600),
@@ -1148,15 +1446,24 @@ class _CheckoutDialogState extends State<_CheckoutDialog> {
 
               const SizedBox(height: 20),
 
+              // Ringkasan transaksi.
               _summaryRow('Total penjualan', widget.totalPrice),
               _summaryRow('Diskon', _discount),
               const Divider(),
-              _summaryRow('Total tagihan', _finalPrice, isBold: true),
+              _summaryRow(
+                'Total tagihan',
+                _finalPrice,
+                isBold: true,
+              ),
               _summaryRow(
                 _jenis == 'regular' ? 'Pembayaran lunas' : 'Pembayaran DP',
                 _payment,
               ),
-              _summaryRow('Sisa tagihan', _finalPrice - _payment, isBold: true),
+              _summaryRow(
+                'Sisa tagihan',
+                _finalPrice - _payment,
+                isBold: true,
+              ),
             ],
           ),
         ),
@@ -1166,7 +1473,10 @@ class _CheckoutDialogState extends State<_CheckoutDialog> {
           onPressed: () => Navigator.pop(context),
           child: const Text('Batal'),
         ),
-        FilledButton(onPressed: _submit, child: const Text('Simpan Penjualan')),
+        FilledButton(
+          onPressed: _submit,
+          child: const Text('Simpan Penjualan'),
+        ),
       ],
     );
   }

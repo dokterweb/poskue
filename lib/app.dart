@@ -1,7 +1,8 @@
 import 'package:flutter/material.dart';
 
 import 'core/theme/app_theme.dart';
-import 'features/sales/sales_screen.dart';
+import 'features/license/screens/license_gate.dart';
+import 'features/license/screens/license_success_screen.dart';
 
 class PosKueApp extends StatelessWidget {
   const PosKueApp({super.key});
@@ -12,7 +13,10 @@ class PosKueApp extends StatelessWidget {
       title: 'POS Kue',
       debugShowCheckedModeBanner: false,
       theme: AppTheme.light,
-      home: const SalesScreen(),
+      home: const LicenseGate(),
+      routes: {
+        '/license-success': (_) => const LicenseSuccessScreen(),
+      },
     );
   }
 }

@@ -36,8 +36,19 @@ class SalesRepository {
     return db.query('categories', orderBy: 'nama_kategori ASC');
   }
 
+
   String _normalizePhone(String phone) {
-    return phone.replaceAll(RegExp(r'[^0-9]'), '');
+    // Sisakan angka saja.
+    var normalized = phone.replaceAll(RegExp(r'[^0-9]'), '');
+
+    // Samakan format nomor Indonesia:
+    // +62812xxxx -> 0812xxxx
+    // 62812xxxx  -> 0812xxxx
+    if (normalized.startsWith('62')) {
+      normalized = '0${normalized.substring(2)}';
+    }
+
+    return normalized;
   }
 
   Future<int?> _resolveCustomer(
@@ -50,18 +61,29 @@ class SalesRepository {
     final phoneValue = phone?.trim() ?? '';
     final addressValue = address?.trim() ?? '';
 
-    if (name.isEmpty && phoneValue.isEmpty) return null;
+    if (name.isEmpty && phoneValue.isEmpty) {
+      return null;
+    }
 
-    if (phoneValue.isNotEmpty) {
+    final normalizedPhone = phoneValue.isEmpty
+        ? ''
+        : _normalizePhone(phoneValue);
+
+    // Cari pelanggan berdasarkan nomor telepon yang sudah dinormalisasi.
+    if (normalizedPhone.isNotEmpty) {
       final customers = await txn.query('customers');
-      final normalizedPhone = _normalizePhone(phoneValue);
 
       for (final customer in customers) {
-        final savedPhone = (customer['phone'] ?? '').toString();
+        final savedPhone = (customer['phone'] ?? '').toString().trim();
 
-        if (_normalizePhone(savedPhone) == normalizedPhone) {
-          final customerId = customer['id'] as int;
+        if (savedPhone.isEmpty) continue;
 
+        final normalizedSavedPhone = _normalizePhone(savedPhone);
+
+        if (normalizedSavedPhone == normalizedPhone) {
+          final customerId = (customer['id'] as num).toInt();
+
+          // Perbarui informasi pelanggan yang cocok.
           await txn.update(
             'customers',
             {
@@ -78,6 +100,7 @@ class SalesRepository {
       }
     }
 
+    // Jika pelanggan belum ditemukan, buat pelanggan baru.
     final now = DateTime.now().toIso8601String();
 
     return txn.insert('customers', {
@@ -88,6 +111,7 @@ class SalesRepository {
       'updated_at': now,
     });
   }
+
 
 
   Future<void> updatePreOrder({
@@ -233,8 +257,16 @@ class SalesRepository {
         };
       }
 
-      // 4. Tidak ada diskon pada proses edit Pre Order.
-      final finalPrice = totalPrice;
+      // 4. Pertahankan diskon transaksi yang sudah tersimpan.
+      final discount = (sale['discount'] as num?)?.toInt() ?? 0;
+
+      if (discount < 0 || discount > totalPrice) {
+        throw Exception(
+          'Diskon transaksi tidak valid untuk total pesanan baru.',
+        );
+      }
+
+      final finalPrice = totalPrice - discount;
 
       // 5. Ambil total seluruh pembayaran yang sudah masuk.
       final paymentResult = await txn.rawQuery(
@@ -254,8 +286,8 @@ class SalesRepository {
       if (finalPrice < totalBayar) {
         throw Exception(
           'Edit pesanan ditolak. '
-          'Total tagihan baru ${finalPrice} lebih kecil '
-          'daripada pembayaran yang sudah diterima ${totalBayar}.',
+          'Total tagihan baru $finalPrice lebih kecil '
+          'daripada pembayaran yang sudah diterima $totalBayar.',
         );
       }
 
@@ -269,7 +301,6 @@ class SalesRepository {
 
         if (difference == 0) continue;
 
-        final product = productData[productId]!;
         final productName = item.namaProduk;
 
         if (difference > 0) {
@@ -302,8 +333,7 @@ class SalesRepository {
             'qty': difference,
             'reference_type': 'penjualan',
             'reference_id': saleId,
-            'catatan': 'Penambahan reservasi Pre Order '
-                '${sale['invoice']}',
+            'catatan': 'Penambahan reservasi Pre Order ${sale['invoice']}',
             'tanggal': nowIso,
             'created_at': nowIso,
           });
@@ -330,8 +360,7 @@ class SalesRepository {
             'qty': releasedQty,
             'reference_type': 'penjualan',
             'reference_id': saleId,
-            'catatan': 'Pengembalian reservasi Pre Order '
-                '${sale['invoice']}',
+            'catatan': 'Pengembalian reservasi Pre Order ${sale['invoice']}',
             'tanggal': nowIso,
             'created_at': nowIso,
           });
@@ -374,6 +403,7 @@ class SalesRepository {
       }
 
       // 8. Perbarui detail produk.
+      // Diskon per produk tetap 0.
       // Riwayat pembayaran tidak disentuh.
       await txn.delete(
         'penjualan_detail',
@@ -407,12 +437,13 @@ class SalesRepository {
       }
 
       // 10. Update transaksi.
+      // Diskon transaksi tetap dipertahankan.
       await txn.update(
         'penjualan',
         {
           'total_hpp': totalHpp,
           'total_price': totalPrice,
-          'discount': 0,
+          'discount': discount,
           'final_price': finalPrice,
           'payment_status': paymentStatus,
           'updated_at': nowIso,
@@ -435,6 +466,7 @@ class SalesRepository {
     String paymentMethod = 'tunai',
     String? note,
     DateTime? saleDate,
+    String? initialPaymentProofPath,
   }) async {
     if (items.isEmpty) {
       throw Exception('Keranjang masih kosong.');
@@ -557,7 +589,7 @@ class SalesRepository {
         'jenis': jenis,
         'total_hpp': totalHpp,
         'total_price': totalPrice,
-        'discount': 0,
+        'discount': invoiceDiscount,
         'final_price': finalPrice,
         'note': note,
         'date': transactionDate.toIso8601String(),
@@ -615,6 +647,7 @@ class SalesRepository {
           'keterangan': jenis == 'regular'
               ? 'Pembayaran lunas'
               : 'Pembayaran awal / DP',
+          'bukti_pembayaran': initialPaymentProofPath,
           'created_at': nowIso,
         });
       }
