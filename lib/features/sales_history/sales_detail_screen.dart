@@ -15,6 +15,7 @@ import 'package:printing/printing.dart';
 
 import '../receipts/receipt_service.dart';
 import '../receipts/receipt_preview_screen.dart';
+import 'invoice_screen.dart';
 import '../sales/sales_edit_screen.dart';
 
 import 'package:flutter_esc_pos_bluetooth_universal/flutter_esc_pos_bluetooth_universal.dart';
@@ -60,6 +61,17 @@ class _SalesDetailScreenState extends State<SalesDetailScreen> {
       MaterialPageRoute(
         builder: (_) =>
             ReceiptPreviewScreen(data: _data!, onPrint: _printReceipt),
+      ),
+    );
+  }
+
+  void _openInvoice() {
+    if (_data == null) return;
+
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => InvoiceScreen(data: _data!),
       ),
     );
   }
@@ -837,6 +849,16 @@ class _SalesDetailScreenState extends State<SalesDetailScreen> {
             onPressed: _openReceiptPreview,
             icon: const Icon(Icons.receipt_long_outlined),
             label: const Text('Preview Struk'),
+          ),
+        ),
+
+        const SizedBox(height: 8),
+        SizedBox(
+          width: double.infinity,
+          child: OutlinedButton.icon(
+            onPressed: _openInvoice,
+            icon: const Icon(Icons.description_outlined),
+            label: const Text('Invoice'),
           ),
         ),
 

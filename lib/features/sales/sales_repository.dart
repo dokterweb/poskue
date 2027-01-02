@@ -455,6 +455,79 @@ class SalesRepository {
   }
 
 
+  String _formatInvoiceRupiah(int amount) {
+    final digits = amount.toString();
+    final formatted = digits.replaceAllMapped(
+      RegExp(r'\B(?=(\d{3})+(?!\d))'),
+      (_) => '.',
+    );
+    return 'Rp $formatted';
+  }
+
+  String _buildPreOrderInvoice({
+    required String invoice,
+    required String customerName,
+    required String customerPhone,
+    required String customerAddress,
+    required List<CartItem> items,
+    required int totalPrice,
+    required double dpPercentage,
+    required int dpAmount,
+    required List<Map<String, dynamic>> bankAccounts,
+  }) {
+    final buffer = StringBuffer();
+    buffer.writeln('*PELANGGAN*');
+    buffer.writeln(customerName);
+    buffer.writeln('No. HP: $customerPhone');
+    buffer.writeln('Alamat : $customerAddress');
+    buffer.writeln();
+    buffer.writeln('*INVOICE PRE ORDER #$invoice*');
+    buffer.writeln();
+    buffer.writeln('*DETAIL PRODUK*');
+    buffer.writeln();
+
+    for (final item in items) {
+      buffer.writeln('*${item.namaProduk}*');
+      buffer.writeln(
+        '${item.qty} x ${_formatInvoiceRupiah(item.price)} = ${_formatInvoiceRupiah(item.total)}',
+      );
+      buffer.writeln();
+    }
+
+    buffer.writeln('Total = ${_formatInvoiceRupiah(totalPrice)}');
+    final percentageText = dpPercentage == dpPercentage.truncateToDouble()
+        ? dpPercentage.toStringAsFixed(0)
+        : dpPercentage.toStringAsFixed(2).replaceFirst(RegExp(r'0+$'), '').replaceFirst(RegExp(r'\.$'), '');
+    buffer.writeln('DP $percentageText % = ${_formatInvoiceRupiah(dpAmount)}');
+    buffer.writeln();
+    buffer.writeln('*REKENING PEMBAYARAN*');
+
+    if (bankAccounts.isEmpty) {
+      buffer.writeln('Rekening belum tersedia.');
+    } else {
+      for (final account in bankAccounts) {
+        buffer.writeln();
+        buffer.writeln(account['bank_name']);
+        buffer.writeln(account['account_number']);
+        buffer.writeln('a.n. ${account['account_name']}');
+      }
+    }
+    return buffer.toString().trim();
+  }
+
+  Future<String?> getPreOrderInvoice(int saleId) async {
+    final db = await _appDatabase.database;
+    final rows = await db.query(
+      'penjualan',
+      columns: ['invoice_text'],
+      where: 'id = ? AND jenis = ?',
+      whereArgs: [saleId, 'pre_order'],
+      limit: 1,
+    );
+    if (rows.isEmpty) return null;
+    return rows.first['invoice_text']?.toString();
+  }
+
   Future<int> createSale({
     required List<CartItem> items,
     required String jenis,
@@ -463,6 +536,7 @@ class SalesRepository {
     String? customerAddress,
     int invoiceDiscount = 0,
     int initialPayment = 0,
+    double dpPercentage = 0,
     String paymentMethod = 'tunai',
     String? note,
     DateTime? saleDate,
@@ -478,6 +552,22 @@ class SalesRepository {
 
     if (invoiceDiscount < 0 || initialPayment < 0) {
       throw Exception('Diskon dan pembayaran tidak boleh negatif.');
+    }
+
+    if (jenis == 'pre_order') {
+      if ((customerName ?? '').trim().isEmpty ||
+          (customerPhone ?? '').trim().isEmpty ||
+          (customerAddress ?? '').trim().isEmpty) {
+        throw Exception('Nama, nomor telepon, dan alamat pelanggan wajib diisi untuk Pre Order.');
+      }
+      if (dpPercentage <= 0 || dpPercentage > 100) {
+        throw Exception('Persentase DP harus lebih dari 0 dan maksimal 100%.');
+      }
+      // Persentase DP hanya informasi tagihan, bukan uang diterima.
+      invoiceDiscount = 0;
+      initialPayment = 0;
+      note = null;
+      initialPaymentProofPath = null;
     }
 
     if (!['tunai', 'transfer', 'qris', 'lainnya'].contains(paymentMethod)) {
@@ -535,6 +625,9 @@ class SalesRepository {
       }
 
       final finalPrice = totalPrice - invoiceDiscount;
+      final dpAmount = jenis == 'pre_order'
+          ? (finalPrice * dpPercentage / 100).round()
+          : 0;
 
       // Regular wajib lunas. Pre Order boleh DP atau belum membayar.
       if (jenis == 'regular' && initialPayment != finalPrice) {
@@ -570,6 +663,27 @@ class SalesRepository {
           : (sequenceResult.first['seq'] as num).toInt();
       final invoice = (lastSequence + 1).toString().padLeft(4, '0');
 
+      String? invoiceText;
+      if (jenis == 'pre_order') {
+        final bankAccounts = await txn.query(
+          'bank_accounts',
+          where: 'is_active = ?',
+          whereArgs: [1],
+          orderBy: 'bank_name ASC, account_number ASC',
+        );
+        invoiceText = _buildPreOrderInvoice(
+          invoice: invoice,
+          customerName: customerName!.trim(),
+          customerPhone: customerPhone!.trim(),
+          customerAddress: customerAddress!.trim(),
+          items: items,
+          totalPrice: finalPrice,
+          dpPercentage: dpPercentage,
+          dpAmount: dpAmount,
+          bankAccounts: bankAccounts,
+        );
+      }
+
       final customerId = await _resolveCustomer(
         txn,
         customerName: customerName,
@@ -591,6 +705,9 @@ class SalesRepository {
         'total_price': totalPrice,
         'discount': invoiceDiscount,
         'final_price': finalPrice,
+        'dp_percentage': jenis == 'pre_order' ? dpPercentage : 0,
+        'dp_amount': dpAmount,
+        'invoice_text': invoiceText,
         'note': note,
         'date': transactionDate.toIso8601String(),
         'payment_status': paymentStatus,

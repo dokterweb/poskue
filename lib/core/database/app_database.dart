@@ -8,7 +8,7 @@ class AppDatabase {
 
   static Database? _database;
 
-  static const int databaseVersion = 4;
+  static const int databaseVersion = 7;
   static const String databaseName = 'pos_kue.db';
 
   Future<Database> get database async {
@@ -88,6 +88,19 @@ class AppDatabase {
       )
     ''');
 
+    await db.execute('''
+      CREATE TABLE bank_accounts (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        bank_name TEXT NOT NULL,
+        account_name TEXT NOT NULL,
+        account_number TEXT NOT NULL,
+        is_active INTEGER NOT NULL DEFAULT 1
+          CHECK(is_active IN (0, 1)),
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      )
+    ''');
+
     // Profil toko default.
     await db.insert('profile', {
       'id': 1,
@@ -110,6 +123,11 @@ class AppDatabase {
         total_price INTEGER NOT NULL DEFAULT 0,
         discount INTEGER NOT NULL DEFAULT 0,
         final_price INTEGER NOT NULL DEFAULT 0,
+        
+        dp_percentage REAL NOT NULL DEFAULT 0,
+        dp_amount INTEGER NOT NULL DEFAULT 0,
+        invoice_text TEXT,
+
         note TEXT,
         date TEXT NOT NULL,
         payment_status TEXT NOT NULL DEFAULT 'belum_bayar'
@@ -266,6 +284,52 @@ class AppDatabase {
         ALTER TABLE penjualan_pembayaran
         ADD COLUMN bukti_pembayaran TEXT
       ''');
+    }
+
+    if (oldVersion < 5) {
+      await db.execute('''
+        CREATE TABLE bank_accounts (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          bank_name TEXT NOT NULL,
+          account_name TEXT NOT NULL,
+          account_number TEXT NOT NULL,
+          is_active INTEGER NOT NULL DEFAULT 1
+            CHECK(is_active IN (0, 1)),
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        )
+      ''');
+    }
+
+    if (oldVersion < 6) {
+      await db.execute('''
+        ALTER TABLE penjualan
+        ADD COLUMN invoice_text TEXT
+      ''');
+    }
+
+    if (oldVersion < 7) {
+      final columns = await db.rawQuery(
+        'PRAGMA table_info(penjualan)',
+      );
+
+      final columnNames = columns
+          .map((column) => column['name'].toString())
+          .toSet();
+
+      if (!columnNames.contains('dp_percentage')) {
+        await db.execute('''
+          ALTER TABLE penjualan
+          ADD COLUMN dp_percentage REAL NOT NULL DEFAULT 0
+        ''');
+      }
+
+      if (!columnNames.contains('dp_amount')) {
+        await db.execute('''
+          ALTER TABLE penjualan
+          ADD COLUMN dp_amount INTEGER NOT NULL DEFAULT 0
+        ''');
+      }
     }
   }
 
